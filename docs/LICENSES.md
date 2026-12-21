@@ -1,6 +1,6 @@
 # Third-party licences
 
-All dependencies were reviewed for commercial, closed-source distribution. No GPL/AGPL code is included.
+The project-authored source is MIT-licensed; these dependencies and bundled resources retain their own licenses or terms. Dependencies were previously reviewed for distribution; no GPL/AGPL code is listed as included. Google ML Kit and Google Play services remain proprietary third-party components, not covered by the project's MIT license.
 
 | Component | Used for | Licence | Notes |
 |---|---|---|---|

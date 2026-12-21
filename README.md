@@ -4,7 +4,7 @@ Offline, privacy-first PDF, photo and document tools for Android. Built with Flu
 
 All processing runs on the device. The release app declares **no internet permission** and **no storage permissions**: files come in and go out through the Android Storage Access Framework, Share and Print, only when the user chooses.
 
-**Status: beta.** See [Release readiness](#release-readiness).
+**Get SnapPDF:** [Google Play](https://play.google.com/store/apps/details?id=com.techtyphoon.snappdf) (Android, free). This repository contains the app source; the store release may lag behind the repository. See [Release readiness](#release-readiness).
 
 ## Features
 
@@ -75,6 +75,14 @@ flutter test integration_test      # end-to-end flows (device/emulator)
 Release builds: see [docs/RELEASE.md](docs/RELEASE.md).
 
 ## Release readiness
-Beta. Automated tests cover the engines and UI and device tests run on an Android emulator, but the app has not yet been validated on physical devices across manufacturers, screen sizes and Android versions, and has no Play Store listing assets or privacy policy URL. A debug APK is a testing build, not a release.
+SnapPDF is available through Google Play. The source version is recorded in `pubspec.yaml`; see [the changelog](docs/CHANGELOG.md) for source changes and [release procedure](docs/RELEASE.md) for verification and signing. Automated engine and UI tests and emulator tests are available; physical-device coverage across manufacturers and Android versions is still an area for improvement. A debug APK is a testing build, not a store release.
 
 Licences of all dependencies: [docs/LICENSES.md](docs/LICENSES.md).
+
+## Contribute and maintain
+
+SnapPDF aims to make everyday document tools free and usable without sending private documents to a server. Contributions that improve accessibility, offline reliability, document fidelity, performance, and test coverage are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), open an [issue](https://github.com/TechTyphoon/snappdf-android/issues), or report a suspected vulnerability privately as described in [SECURITY.md](SECURITY.md). Please use invented fixtures rather than real documents. See [maintainer notes](MAINTAINERS.md) for the release and review workflow.
+
+## License
+
+The project-authored source code and documentation are available under the [MIT License](LICENSE). Third-party libraries, fonts, models and services retain their respective [licenses and terms](docs/LICENSES.md), including Google ML Kit and Play services. The MIT license does not change those terms.
