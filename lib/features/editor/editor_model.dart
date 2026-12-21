@@ -347,3 +347,12 @@ Rect resizeFromCorner(Rect r, Offset delta, {double? aspect, double minSize = 8}
   }
   return Rect.fromLTWH(r.left, r.top, w, h);
 }
+
+/// Keep the complete visible area of a rectangle on the page. This is
+/// particularly important for redaction: the preview and export must refer
+/// to the same region, even after moving or resizing the selection.
+Rect fitRectOnPage(Rect r, Size page) {
+  final w = r.width.clamp(0.0, page.width);
+  final h = r.height.clamp(0.0, page.height);
+  return Rect.fromLTWH(r.left.clamp(0.0, page.width - w), r.top.clamp(0.0, page.height - h), w, h);
+}

@@ -53,34 +53,52 @@ GoRouter buildRouter() => GoRouter(
     GoRoute(
       path: '/result',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (_, state) => state.extra is Widget
-          ? state.extra! as Widget
-          : const Scaffold(
-              body: EmptyState(icon: Icons.help_outline, title: 'Nothing to show'),
-            ),
+      builder: (_, state) => state.extra is Widget ? state.extra! as Widget : const _MissingFilePage(),
     ),
     GoRoute(
       path: '/viewer',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (_, state) => PdfViewerScreen(entry: state.extra! as LibraryEntry),
+      builder: (_, state) =>
+          state.extra is LibraryEntry ? PdfViewerScreen(entry: state.extra! as LibraryEntry) : const _MissingFilePage(),
     ),
     GoRoute(
       path: '/image-viewer',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (_, state) => ImageViewerScreen(entry: state.extra! as LibraryEntry),
+      builder: (_, state) => state.extra is LibraryEntry
+          ? ImageViewerScreen(entry: state.extra! as LibraryEntry)
+          : const _MissingFilePage(),
     ),
     GoRoute(
       path: '/text-viewer',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (_, state) => TextViewerScreen(entry: state.extra! as LibraryEntry),
+      builder: (_, state) => state.extra is LibraryEntry
+          ? TextViewerScreen(entry: state.extra! as LibraryEntry)
+          : const _MissingFilePage(),
     ),
     GoRoute(
       path: '/continue',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (_, state) => ContinueScreen(entryId: (state.extra! as LibraryEntry).id),
+      builder: (_, state) => state.extra is LibraryEntry
+          ? ContinueScreen(entryId: (state.extra! as LibraryEntry).id)
+          : const _MissingFilePage(),
     ),
   ],
 );
+
+class _MissingFilePage extends StatelessWidget {
+  const _MissingFilePage();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Open file')),
+    body: EmptyState(
+      icon: Icons.folder_open_outlined,
+      title: 'Choose a file first',
+      message: 'Open a document from your library to continue.',
+      action: FilledButton(onPressed: () => context.go('/files'), child: const Text('Go to Files')),
+    ),
+  );
+}
 
 class AppShell extends StatelessWidget {
   const AppShell({super.key, required this.shell});
@@ -99,20 +117,24 @@ class AppShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 840;
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 840 && size.height >= 480;
     void go(int i) => shell.goBranch(i, initialLocation: i == shell.currentIndex);
     if (wide) {
       return Scaffold(
         body: Row(
           children: [
-            NavigationRail(
-              selectedIndex: shell.currentIndex,
-              onDestinationSelected: go,
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                for (final d in _destinations)
-                  NavigationRailDestination(icon: d.icon, selectedIcon: d.selectedIcon, label: Text(d.label)),
-              ],
+            SafeArea(
+              right: false,
+              child: NavigationRail(
+                selectedIndex: shell.currentIndex,
+                onDestinationSelected: go,
+                labelType: NavigationRailLabelType.all,
+                destinations: [
+                  for (final d in _destinations)
+                    NavigationRailDestination(icon: d.icon, selectedIcon: d.selectedIcon, label: Text(d.label)),
+                ],
+              ),
             ),
             const VerticalDivider(width: 1),
             Expanded(child: shell),
@@ -120,12 +142,73 @@ class AppShell extends StatelessWidget {
         ),
       );
     }
+    final largeLabels = MediaQuery.textScalerOf(context).scale(12) >= 18;
     return Scaffold(
       body: shell,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: shell.currentIndex,
-        onDestinationSelected: go,
-        destinations: _destinations,
+      bottomNavigationBar: largeLabels
+          ? _LargeLabelNavigation(destinations: _destinations, selectedIndex: shell.currentIndex, onSelected: go)
+          : NavigationBar(selectedIndex: shell.currentIndex, onDestinationSelected: go, destinations: _destinations),
+    );
+  }
+}
+
+/// A wrapping navigation layout for accessibility font sizes; no truncated
+/// destination labels or text-scale overrides on a small display.
+class _LargeLabelNavigation extends StatelessWidget {
+  const _LargeLabelNavigation({required this.destinations, required this.selectedIndex, required this.onSelected});
+
+  final List<NavigationDestination> destinations;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final minWidth = MediaQuery.textScalerOf(context).scale(76);
+              final columns = constraints.maxWidth / 4 >= minWidth ? 4 : 2;
+              final width = (constraints.maxWidth - (columns - 1) * 4) / columns;
+              return Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (var i = 0; i < destinations.length; i++)
+                    SizedBox(
+                      width: width,
+                      child: Semantics(
+                        selected: i == selectedIndex,
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.all(8),
+                            backgroundColor: i == selectedIndex ? scheme.secondaryContainer : null,
+                            foregroundColor: i == selectedIndex ? scheme.onSecondaryContainer : scheme.onSurface,
+                          ),
+                          onPressed: () => onSelected(i),
+                          child: Row(
+                            children: [
+                              i == selectedIndex
+                                  ? destinations[i].selectedIcon ?? destinations[i].icon
+                                  : destinations[i].icon,
+                              const SizedBox(width: 4),
+                              Expanded(child: Text(destinations[i].label)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
       ),
     );
   }

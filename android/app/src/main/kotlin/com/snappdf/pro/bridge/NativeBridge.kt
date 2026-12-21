@@ -118,21 +118,61 @@ class NativeBridge(private val activity: Activity, messenger: BinaryMessenger) {
     fun handleIntent(intent: Intent?) {
         intent ?: return
         val uris = ArrayList<Uri>()
-        when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data?.let { uris.add(it) }
-            Intent.ACTION_SEND -> {
-                @Suppress("DEPRECATION")
-                (intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+        try {
+            when (intent.action) {
+                Intent.ACTION_VIEW -> intent.data?.let { uris.add(it) }
+                Intent.ACTION_SEND -> {
+                    @Suppress("DEPRECATION")
+                    (intent.getParcelableExtra<android.os.Parcelable>(Intent.EXTRA_STREAM) as? Uri)?.let { uris.add(it) }
+                }
+                Intent.ACTION_SEND_MULTIPLE -> {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<android.os.Parcelable>(Intent.EXTRA_STREAM)
+                        ?.filterIsInstance<Uri>()?.let { uris.addAll(it) }
+                }
             }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            // Some providers attach their URI only via ClipData. Prefer the
+            // canonical extras when present and use ClipData as a fallback.
+            if (uris.isEmpty() && intent.action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+                intent.clipData?.let { clip ->
+                    repeat(clip.itemCount) { i -> clip.getItemAt(i).uri?.let { uris.add(it) } }
+                }
             }
+        } catch (e: RuntimeException) {
+            // A malformed external Parcelable must not crash the exported
+            // activity; surface the error via the normal incoming queue.
+            uris.clear()
         }
-        if (uris.isEmpty()) return
+        if (uris.isEmpty()) {
+            // The launcher normally sends ACTION_MAIN. Only report missing
+            // input for an actual incoming file intent.
+            if (intent.action in listOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+                synchronized(incoming) {
+                    incoming.add(mapOf("error" to OpError.BAD_ARGS))
+                }
+                channel.invokeMethod("incomingAvailable", null)
+            }
+            return
+        }
         scope.launch {
             val imported = withContext(Dispatchers.IO) {
-                uris.mapNotNull { uri -> runCatching { FileIo.importUri(context, uri) }.getOrNull() }
+                // Keep one outcome per URI, so a denied or failed import does
+                // not disappear and does not prevent the other files opening.
+                uris.map { uri ->
+                    try {
+                        FileIo.importUri(context, uri)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: OpError) {
+                        // Return only a stable error code; provider messages
+                        // may contain private URIs or absolute file paths.
+                        mapOf("error" to e.code)
+                    } catch (e: SecurityException) {
+                        mapOf("error" to OpError.IO)
+                    } catch (e: Exception) {
+                        mapOf("error" to OpError.IO)
+                    }
+                }
             }
             synchronized(incoming) { incoming.addAll(imported) }
             channel.invokeMethod("incomingAvailable", null)
@@ -246,7 +286,9 @@ class NativeBridge(private val activity: Activity, messenger: BinaryMessenger) {
             }
             "io.share" -> share(a.strings("paths"), a.string("mime"), a.stringOrNull("title"))
             "io.print" -> {
-                PrintIo.print(activity, a.string("path"), a.string("name"))
+                val path = a.string("path")
+                work { PrintIo.validate(path) }
+                PrintIo.print(activity, path, a.string("name"))
                 true
             }
             "io.camera" -> camera()

@@ -19,5 +19,5 @@ No existing code, tests, workflows or document-processing modules, so the baseli
 ## Strategy chosen
 - Flutter UI + Kotlin engine over a single typed method channel.
 - Permissively licensed engines only (see LICENSES.md): PDFBox-Android for writing PDFs, PDFium (pdfrx) for viewing and independent verification, pure-Dart `image` for photos, ML Kit for OCR/scanning/segmentation.
-- Offline by construction: no INTERNET permission in release builds.
+- Offline-first by construction: no INTERNET permission in release builds. This does not establish the network behavior of third-party Google services; see LICENSES.md and RELEASE.md for current disclosure checks.
 - Tests at three levels: Dart unit/widget (host), Kotlin JVM + instrumented engine tests (emulator), Flutter integration tests (emulator).

@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Document with a folded corner and a bolt: "snap" + PDF. 108dp adaptive canvas, 66dp safe zone. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M38,30 L62,30 L72,40 L72,76 Q72,78 70,78 L38,78 Q36,78 36,76 L36,32 Q36,30 38,30 Z"/>
-    <path android:fillColor="#C9D6FA"
-        android:pathData="M62,30 L72,40 L64,40 Q62,40 62,38 Z"/>
-    <path android:fillColor="#2E5BDA"
-        android:pathData="M56,44 L45,60 L53,60 L50,72 L62,55 L54,55 Z"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#F5F0E8" android:pathData="M37.8017,28.3802 L61.9339,28.3802 L73.1735,39.6198 L73.1735,47.5537 L61.2727,47.5537 L61.2727,40.4463 L47.2231,40.4463 L42.7603,44.9091 L49.0413,51.1901 L60.4463,51.1901 L73.1735,63.9174 L73.1735,68.3802 L61.9339,79.6198 L34.8265,79.6198 L34.8265,67.719 L56.8099,67.719 L61.2727,63.2562 L55.157,57.1405 L43.2562,57.1405 L34.8265,48.7107 L34.8265,36.1488 Z"/>
+    <path android:fillColor="#C4543B" android:pathData="M61.9339,28.3802 L73.1735,39.6198 L61.9339,39.6198 Z"/>
 </vector>

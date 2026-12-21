@@ -31,14 +31,30 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   bool get _selecting => _selected.isNotEmpty;
 
   Future<void> _import() async {
-    final picked = await pickInputs(context, ref, accept: Accept.pdfOrImage, multiple: true);
-    var dup = 0;
-    for (final f in picked.where((f) => f.libraryId == null)) {
-      final r = await ref.read(libraryProvider.notifier).addImported(f.path, f.name);
-      if (r.duplicateOf != null) dup++;
-    }
-    if (mounted && picked.isNotEmpty) {
-      showMessage(context, 'Added ${picked.length} file(s)${dup > 0 ? ' · $dup already in your files' : ''}');
+    try {
+      final picked = await pickInputs(context, ref, accept: Accept.pdfOrImage, multiple: true);
+      if (!mounted) return;
+      var dup = 0;
+      var added = 0;
+      final failed = <String>[];
+      final lib = ref.read(libraryProvider.notifier);
+      for (final f in picked.where((f) => f.libraryId == null)) {
+        try {
+          final r = await lib.addImported(f.path, f.name);
+          added++;
+          if (r.duplicateOf != null) dup++;
+        } on LibraryException {
+          failed.add(f.name);
+        }
+      }
+      if (!mounted || picked.isEmpty) return;
+      final duplicateNote = dup > 0 ? ' · $dup identical to existing files' : '';
+      final failureNote = failed.isNotEmpty ? ' · ${failed.length} failed; check storage and retry' : '';
+      showMessage(context, 'Added $added file(s)$duplicateNote$failureNote');
+    } on LibraryException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } on NativeError catch (e) {
+      if (mounted) showMessage(context, e.message);
     }
   }
 
@@ -84,9 +100,9 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
           )) {
             return;
           }
-          await lib.mutate((s) => s.purge(ids));
+          await lib.mutate((s) => s.purge(ids, trashOnly: true));
       }
-      setState(_selected.clear);
+      if (mounted) setState(_selected.clear);
     } on LibraryException catch (e) {
       if (mounted) showMessage(context, e.message);
     } on NativeError catch (e) {
@@ -111,8 +127,11 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       sort: _sort,
     );
     final folders = store.folders;
-    final dupGroups = _filter == _Filter.all ? store.duplicates() : const <List<LibraryEntry>>[];
+    final dupGroups = _filter == _Filter.all && _folder == null && _query.trim().isEmpty
+        ? store.duplicates()
+        : const <List<LibraryEntry>>[];
     final t = Theme.of(context).textTheme;
+    final filterHeight = (MediaQuery.textScalerOf(context).scale(14) + 28).clamp(48.0, double.infinity).toDouble();
     return Scaffold(
       appBar: AppBar(
         leading: _selecting
@@ -132,7 +151,10 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
                 ),
-                onChanged: (v) => setState(() => _query = v),
+                onChanged: (v) => setState(() {
+                  _query = v;
+                  _selected.clear();
+                }),
               )
             : Text(_selecting ? '${_selected.length} selected' : 'Files'),
         actions: _selecting
@@ -194,7 +216,8 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                 ),
               ],
       ),
-      floatingActionButton: _selecting || _filter == _Filter.trash
+      floatingActionButton:
+          _selecting || _filter == _Filter.trash || (items.isEmpty && _filter == _Filter.all && _query.trim().isEmpty)
           ? null
           : FloatingActionButton.extended(
               onPressed: _import,
@@ -204,7 +227,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       body: Column(
         children: [
           SizedBox(
-            height: 48,
+            height: filterHeight,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
@@ -224,6 +247,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                       onSelected: (_) => setState(() {
                         _filter = f;
                         _selected.clear();
+                        if (f == _Filter.trash) _folder = null;
                       }),
                     ),
                   ),
@@ -232,7 +256,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
           ),
           if (folders.isNotEmpty && _filter != _Filter.trash)
             SizedBox(
-              height: 48,
+              height: filterHeight,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
@@ -242,7 +266,10 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                     child: FilterChip(
                       label: const Text('All folders'),
                       selected: _folder == null,
-                      onSelected: (_) => setState(() => _folder = null),
+                      onSelected: (_) => setState(() {
+                        _folder = null;
+                        _selected.clear();
+                      }),
                     ),
                   ),
                   for (final f in folders)
@@ -252,7 +279,10 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                         avatar: const Icon(Icons.folder_outlined, size: 18),
                         label: Text(f),
                         selected: _folder == f,
-                        onSelected: (_) => setState(() => _folder = _folder == f ? null : f),
+                        onSelected: (_) => setState(() {
+                          _folder = _folder == f ? null : f;
+                          _selected.clear();
+                        }),
                       ),
                     ),
                 ],
@@ -271,16 +301,24 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
                   ),
                   TextButton(
                     onPressed: () async {
+                      // Capture exactly the files named in the confirmation.
+                      // Search may show only some items; never delete a larger set.
+                      final ids = items.map((e) => e.id).toList();
                       if (await confirm(
-                        context,
-                        'Empty trash?',
-                        'All ${items.length} file(s) will be permanently deleted.',
-                        'Empty',
-                      )) {
-                        await ref.read(libraryProvider.notifier).mutate((s) => s.emptyTrash());
+                            context,
+                            'Delete these trash items?',
+                            'These ${ids.length} file(s) will be permanently deleted.',
+                            'Delete',
+                          ) &&
+                          mounted) {
+                        try {
+                          await ref.read(libraryProvider.notifier).mutate((s) => s.purge(ids, trashOnly: true));
+                        } on LibraryException catch (e) {
+                          if (context.mounted) showMessage(context, e.message);
+                        }
                       }
                     },
-                    child: const Text('Empty trash'),
+                    child: Text(_query.trim().isEmpty ? 'Empty trash' : 'Delete matches'),
                   ),
                 ],
               ),

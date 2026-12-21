@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -173,7 +172,7 @@ class _PdfToImagesScreenState extends ConsumerState<PdfToImagesScreen> with PdfI
       actionIcon: Icons.image_outlined,
       canRun: () {
         if (first == null) return 'Choose a PDF';
-        if (_pagesError != null) return 'Fix the page selection';
+        if (_pages.text.trim().isNotEmpty && _selection == null) return 'Fix the page selection';
         return null;
       },
       body: Column(
@@ -225,6 +224,8 @@ class _PdfToImagesScreenState extends ConsumerState<PdfToImagesScreen> with PdfI
       run: (context, job) async {
         final ws = ref.read(workspaceProvider);
         final f = first!;
+        // Revalidate before export; an invalid selection must never become all pages.
+        final selection = _pages.text.trim().isEmpty ? null : parsePageSelection(_pages.text, firstInfo!.pageCount);
         final dir = await ws.newWorkDir();
         final base = p.basenameWithoutExtension(f.name);
         final paths = await withOwnerPassword(
@@ -233,7 +234,7 @@ class _PdfToImagesScreenState extends ConsumerState<PdfToImagesScreen> with PdfI
           () => api.pdfToImages(
             f.path,
             f.password,
-            pages: _selection,
+            pages: selection,
             dpi: _dpi,
             format: _format,
             outDir: dir.path,
@@ -599,7 +600,7 @@ class _ImageToTextScreenState extends ConsumerState<ImageToTextScreen> {
         }
         final text = buffer.toString().trim();
         final outputs = <OutputFile>[];
-        if (text.isNotEmpty) {
+        if (lines > 0 && text.isNotEmpty) {
           final name = _images.length == 1
               ? derivedName(_images.first.name, 'text', extension: 'txt')
               : 'Recognised text.txt';
@@ -610,7 +611,7 @@ class _ImageToTextScreenState extends ConsumerState<ImageToTextScreen> {
         return ToolResult(
           headline: lines == 0 ? 'No text was recognised' : 'Recognised $lines lines',
           outputs: outputs,
-          copyText: text,
+          copyText: lines > 0 ? text : null,
           notes: lines == 0 ? const ['Try a sharper photo with good lighting, taken straight on.'] : const [],
         );
       },
@@ -632,6 +633,7 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
   final _name = TextEditingController(text: 'Scan.pdf');
   bool? _scannerAvailable;
   String? _scanError;
+  bool _scanning = false;
 
   @override
   void initState() {
@@ -642,11 +644,16 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
   Future<void> _check() async {
     final ok = await ref.read(nativeApiProvider).scannerAvailable().catchError((_) => false);
     if (mounted) setState(() => _scannerAvailable = ok);
-    if (ok && _pages.isEmpty) unawaited(_scan());
+    // Scanner launch is explicit: availability checks must not open another activity.
   }
 
   Future<void> _scan() async {
+    if (!mounted || _scanning) return;
     final api = ref.read(nativeApiProvider);
+    setState(() {
+      _scanning = true;
+      _scanError = null;
+    });
     try {
       final paths = await api.scanDocument();
       if (!mounted || paths.isEmpty) return;
@@ -654,12 +661,17 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
         for (final (i, path) in paths.indexed)
           InputFile(path: path, name: 'Page ${_pages.length + i + 1}.jpg', size: await File(path).length()),
       ];
+      if (!mounted) return;
       setState(() {
         _pages = [..._pages, ...added];
         _scanError = null;
       });
     } on NativeError catch (e) {
-      if (mounted) setState(() => _scanError = e.message);
+      if (mounted && e.code != NativeError.cancelled) setState(() => _scanError = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _scanError = 'Could not open or read scanner pages. Try again or add photos.');
+    } finally {
+      if (mounted) setState(() => _scanning = false);
     }
   }
 
@@ -675,7 +687,11 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
           'you can take photos instead and crop them in Photo editor.',
       actionLabel: _pages.isEmpty ? 'Save PDF' : 'Save PDF (${pages(_pages.length)})',
       actionIcon: Icons.save_alt_rounded,
-      canRun: () => _pages.isEmpty ? 'Scan at least one page' : null,
+      canRun: () => _scanning
+          ? 'Wait for the scanner'
+          : _pages.isEmpty
+          ? 'Scan at least one page'
+          : null,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -684,8 +700,8 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
               kind: BannerKind.warning,
               title: 'Scanner not available',
               message:
-                  'The Google document scanner is not installed on this device (it needs Google Play services). '
-                  'You can still add photos of your pages below.',
+                  'The Google document scanner is not currently available. It needs compatible Google Play services '
+                  'and may download scanner components on first use. You can add photos below.',
             ),
           if (_scanError != null) ...[
             MessageBanner(kind: BannerKind.error, message: _scanError!),
@@ -693,9 +709,15 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
           ],
           if (_scannerAvailable ?? false) ...[
             FilledButton.tonalIcon(
-              onPressed: _scan,
+              onPressed: _scanning ? null : _scan,
               icon: const Icon(Icons.document_scanner_outlined),
-              label: Text(_pages.isEmpty ? 'Start scanning' : 'Scan more pages'),
+              label: Text(
+                _scanning
+                    ? 'Scanner open…'
+                    : _pages.isEmpty
+                    ? 'Start scanning'
+                    : 'Scan more pages',
+              ),
             ),
             const SizedBox(height: Gaps.l),
           ],
@@ -729,9 +751,11 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
         final out = await ws.newWorkFile(name);
         final images = [for (final pg in _pages) pg.path];
         String? text;
+        String? extracted;
         if (_searchable) {
           final r = await api.imagesToSearchablePdf(images, out, script: _script, jobId: job.id);
           text = r.text;
+          extracted = (await api.extractText(out)).join(' ').trim();
         } else {
           await api.imagesToPdf(images, out, quality: 'original', jobId: job.id);
         }
@@ -740,7 +764,7 @@ class _ScanDocumentScreenState extends ConsumerState<ScanDocumentScreen> {
           outputs: [OutputFile(out, name)],
           checks: [
             ...await verifyPdf(api, out, expectedPages: _pages.length),
-            if (_searchable) Check('Text layer added', (text ?? '').trim().isNotEmpty),
+            if (_searchable) Check('Text layer can be extracted', (extracted ?? '').isNotEmpty),
           ],
           copyText: text,
           notes: _searchable && (text ?? '').trim().isEmpty

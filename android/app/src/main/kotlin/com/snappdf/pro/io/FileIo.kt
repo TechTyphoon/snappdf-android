@@ -2,6 +2,9 @@ package com.snappdf.pro.io
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Process
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
@@ -13,6 +16,12 @@ import java.util.UUID
 
 /** Copies between content URIs (Storage Access Framework) and app-private files. */
 object FileIo {
+    private val sessionStarted = if (Build.VERSION.SDK_INT >= 24) {
+        System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+    } else {
+        System.currentTimeMillis()
+    }
+
     /** Per-file import limit. */
     const val MAX_IMPORT_BYTES: Long = 512L * 1024 * 1024
 
@@ -105,13 +114,40 @@ object FileIo {
         val tree = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw OpError(OpError.IO, "The chosen folder is not available.")
         if (!tree.canWrite()) throw OpError(OpError.IO, "SnapPDF cannot write to the chosen folder. Choose it again.")
-        return files.map { (file, displayName) ->
+        val existing = tree.listFiles()
+        val taken = existing.mapNotNull { it.name?.lowercase() }.toMutableSet()
+        val knownUris = existing.map { it.uri }.toMutableSet()
+        val exported = mutableListOf<String>()
+        for ((file, displayName) in files) {
+            val safe = safeName(displayName)
+            val dot = safe.lastIndexOf('.')
+            val stem = if (dot > 0) safe.substring(0, dot) else safe
+            val extension = if (dot > 0) safe.substring(dot) else ""
+            var candidate = safe
+            var counter = 2
+            while (candidate.lowercase() in taken) {
+                candidate = "${stem} (${counter++})$extension"
+            }
             val mime = guessMime(displayName)
-            val created = tree.createFile(mime, displayName)
-                ?: throw OpError(OpError.IO, "Could not create $displayName in the chosen folder.")
-            copyToUri(context, file, created.uri)
-            created.name ?: displayName
+            val created = tree.createFile(mime, candidate)
+                ?: throw OpError(OpError.IO, "Saved ${exported.size} file(s). Could not create $candidate in the chosen folder.")
+            if (created.uri in knownUris) {
+                throw OpError(OpError.IO, "Saved ${exported.size} file(s). The provider reused an existing file; nothing was overwritten.")
+            }
+            try {
+                copyToUri(context, file, created.uri)
+            } catch (e: Exception) {
+                // Only remove the newly created incomplete output, never an
+                // existing document or any earlier successful export.
+                runCatching { created.delete() }
+                throw OpError(OpError.IO, "Saved ${exported.size} file(s). Could not finish $candidate. Check storage and retry.", e)
+            }
+            val actualName = created.name ?: candidate
+            knownUris += created.uri
+            taken += actualName.lowercase()
+            exported += actualName
         }
+        return exported
     }
 
     /** Deletes stale temporary files left by interrupted operations. */
@@ -119,7 +155,12 @@ object FileIo {
         val now = System.currentTimeMillis()
         listOf("import", "share", "camera", "work", "pdfbox", "render").forEach { name ->
             File(context.cacheDir, name).listFiles()?.forEach { f ->
-                if (now - f.lastModified() > maxAgeMs) f.deleteRecursively()
+                val modified = f.lastModified()
+                // Keep inputs and intermediate files from this process even
+                // when a user visits Settings while a tool is still open.
+                if (modified < sessionStarted && now - modified > maxAgeMs.coerceAtLeast(0)) {
+                    f.deleteRecursively()
+                }
             }
         }
     }

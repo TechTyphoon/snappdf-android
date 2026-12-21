@@ -265,7 +265,7 @@ Future<void> showFileActions(BuildContext context, WidgetRef ref, LibraryEntry e
           '“${entry.name}” will be deleted. This cannot be undone.',
           'Delete',
         );
-        if (ok) await lib.mutate((s) => s.purge([entry.id]));
+        if (ok) await lib.mutate((s) => s.purge([entry.id], trashOnly: true));
     }
   } on LibraryException catch (e) {
     if (context.mounted) showMessage(context, e.message);

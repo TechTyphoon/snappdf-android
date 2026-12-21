@@ -13,12 +13,26 @@ import android.print.PrintManager
 import androidx.print.PrintHelper
 import com.snappdf.pro.OpError
 import com.snappdf.pro.ml.Ocr
+import com.snappdf.pro.pdf.PdfDocs
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /** Sends PDFs and images to the Android print framework. */
 object PrintIo {
+
+    /** Call on the worker dispatcher before invoking Android print UI. */
+    fun validate(path: String) {
+        if (!File(path).isFile) throw OpError(OpError.IO, "File not found.")
+        if (path.lowercase().endsWith(".pdf")) {
+            // The Android spooling path copies the original PDF; it cannot
+            // safely handle encrypted inputs or reproduce low-resolution-only restrictions.
+            PdfDocs.use(path, null) { doc ->
+                PdfDocs.requirePrintPermission(doc)
+                if (doc.isEncrypted) throw OpError(OpError.UNSUPPORTED, "Android printing requires an unencrypted copy. Unlock the PDF if its owner permits it.")
+            }
+        }
+    }
 
     fun print(activity: Activity, path: String, jobName: String) {
         val file = File(path)

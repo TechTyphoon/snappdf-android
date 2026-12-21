@@ -2,7 +2,7 @@
 
 Offline, privacy-first PDF, photo and document tools for Android. Built with Flutter 3.47.7 and a Kotlin processing engine.
 
-All processing runs on the device. The release app declares **no internet permission** and **no storage permissions**: files come in and go out through the Android Storage Access Framework, Share and Print, only when the user chooses.
+All processing runs on the device. The release app declares **no internet permission** and **no storage permissions**: files come in and go out through the Android Storage Access Framework, Share and Print, only when the user chooses. Google Play services may need to make the document scanner available on first use, and ML Kit may send diagnostic and usage metrics (not the input documents or processed content, according to [Google ML Kit terms](https://developers.google.com/ml-kit/terms)). See [third-party notices](docs/LICENSES.md).
 
 **Get SnapPDF:** [Google Play](https://play.google.com/store/apps/details?id=com.techtyphoon.snappdf) (Android, free). This repository contains the app source; the store release may lag behind the repository. See [Release readiness](#release-readiness).
 

@@ -11,7 +11,6 @@ import 'package:image/image.dart' as img;
 import '../../app/theme.dart';
 import '../../core/design/widgets.dart';
 import '../../core/files/file_kind.dart';
-import '../../core/platform/native_api.dart';
 import '../../core/providers.dart';
 import '../../core/tooling/inputs.dart';
 import '../../core/tooling/tool_scaffold.dart';
@@ -87,6 +86,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   Timer? _debounce;
   bool _comparing = false;
   int _previewSeq = 0;
+  int _inputRevision = 0;
 
   static const _aspects = <String, double?>{
     'Free': null,
@@ -111,44 +111,60 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   }
 
   Future<void> _open(InputFile f) async {
+    if (!mounted) return;
+    final revision = ++_inputRevision;
+    ++_previewSeq;
+    _debounce?.cancel();
     setState(() {
       _input = f;
       _img = null;
       _loadError = null;
       _mask = null;
+      _maskCoverage = null;
+      _masking = false;
+      _preview = null;
+      _crop = null;
+      _aspect = null;
+      _rotate = 0;
+      _flipH = _flipV = false;
+      _brightness = _contrast = _saturation = _sharpness = 0;
+      _comparing = false;
     });
     try {
       final loaded = await LoadedImage.load(f.path);
-      if (!mounted) return;
+      if (!mounted || revision != _inputRevision) return;
       setState(() {
         _img = loaded;
         _crop = Rect.fromLTWH(0, 0, loaded.width.toDouble(), loaded.height.toDouble());
         _format = null;
       });
       if (widget.backgroundMode) await _computeMask();
-      _schedulePreview();
+      if (mounted && revision == _inputRevision) _schedulePreview();
     } catch (e) {
-      if (mounted) setState(() => _loadError = '$e');
+      if (mounted && revision == _inputRevision) setState(() => _loadError = '$e');
     }
   }
 
   Future<void> _computeMask() async {
+    final input = _input;
+    if (!mounted || input == null || _masking) return;
+    final revision = _inputRevision;
     setState(() => _masking = true);
     try {
       final ws = ref.read(workspaceProvider);
       final out = await ws.newWorkFile('mask.png');
-      final r = await ref.read(nativeApiProvider).personMask(_input!.path, out);
+      final r = await ref.read(nativeApiProvider).personMask(input.path, out);
       final bytes = await File(r.path).readAsBytes();
-      if (!mounted) return;
+      if (!mounted || revision != _inputRevision) return;
       setState(() {
         _mask = bytes;
         _maskCoverage = r.coverage;
         _format ??= _bgColor == null ? ImgFormat.png : ImgFormat.jpeg;
       });
-    } on NativeError catch (e) {
-      if (mounted) setState(() => _loadError = e.message);
+    } catch (e) {
+      if (mounted && revision == _inputRevision) setState(() => _loadError = '$e');
     } finally {
-      if (mounted) setState(() => _masking = false);
+      if (mounted && revision == _inputRevision) setState(() => _masking = false);
     }
   }
 
@@ -180,10 +196,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   void _schedulePreview() {
     _debounce?.cancel();
+    final seq = ++_previewSeq;
     _debounce = Timer(const Duration(milliseconds: 120), () async {
       final img = _img;
-      if (img == null) return;
-      final seq = ++_previewSeq;
+      if (img == null || !mounted || seq != _previewSeq) return;
       try {
         final r = await processImage(img.proxy, _spec(proxy: true));
         if (mounted && seq == _previewSeq) setState(() => _preview = r.bytes);
@@ -234,9 +250,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
             emptyLabel: widget.backgroundMode ? 'Choose a portrait photo' : 'Choose a photo',
             onChanged: (l) {
               if (l.isEmpty) {
+                ++_inputRevision;
+                ++_previewSeq;
+                _debounce?.cancel();
                 setState(() {
                   _input = null;
                   _img = null;
+                  _mask = null;
+                  _masking = false;
+                  _preview = null;
+                  _loadError = null;
                 });
               } else {
                 _open(l.first);

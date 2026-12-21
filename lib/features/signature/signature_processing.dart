@@ -89,6 +89,14 @@ img.Image recolorInk(img.Image src, int argb) {
   return out;
 }
 
+/// True only when a cleaned signature contains visible ink (not just paper).
+bool hasVisibleInk(img.Image image) {
+  for (final pixel in image) {
+    if (pixel.a > pixel.maxChannelValue * 0.25) return true;
+  }
+  return false;
+}
+
 /// Imported image -> transparent PNG of the ink only.
 Future<Uint8List> cleanSignature(Uint8List bytes, SignatureCleanup o) => Isolate.run(() {
   final src = decodeUpright(bytes);
@@ -101,7 +109,11 @@ Future<Uint8List> cleanSignature(Uint8List bytes, SignatureCleanup o) => Isolate
           interpolation: img.Interpolation.average,
         )
       : src;
-  return img.encodePng(cleanSignatureImage(scaled, o));
+  final cleaned = cleanSignatureImage(scaled, o);
+  if (!hasVisibleInk(cleaned)) {
+    throw ImageEngineException('No visible signature found. Adjust the threshold or use a clearer photo.');
+  }
+  return img.encodePng(cleaned);
 });
 
 Future<Uint8List> recolorSignature(Uint8List png, int argb) =>

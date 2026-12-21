@@ -115,6 +115,50 @@ class PdfEditingTest {
     }
 
     @Test
+    fun invalidRedactionRectanglesDoNotReplaceExistingFile() {
+        val src = textPdf("invalid_redaction_src.pdf", 1, "KEEP-ORIGINAL")
+        val original = src.readBytes()
+        val out = file("invalid_redaction_out.pdf").apply { writeText("previous output") }
+        val badRects = listOf(
+            listOf(10.0, 10.0, 10.0, 20.0),
+            listOf(Double.NaN, 10.0, 20.0, 20.0),
+            listOf(-10.0, 10.0, 20.0, 20.0),
+            listOf(10.0, 10.0, 10000.0, 20.0),
+        )
+        for (rect in badRects) {
+            try {
+                PdfRedact.redact(src.path, null, out.path, listOf(PdfRedact.PageRedaction(0, listOf(rect))), 100f, true, tempDir, OpContext.NONE)
+                org.junit.Assert.fail("Invalid rectangle accepted: $rect")
+            } catch (e: OpError) { assertEquals(OpError.BAD_ARGS, e.code) }
+            assertEquals("previous output", out.readText())
+            assertTrue(original.contentEquals(src.readBytes()))
+        }
+    }
+
+    @Test
+    fun redactionRefusesPdfWithEmbeddedContent() {
+        val src = file("redaction_embedded_src.pdf")
+        PDDocument().use { doc ->
+            doc.addPage(PDPage(PDRectangle.A4))
+            val names = com.tom_roush.pdfbox.pdmodel.PDDocumentNameDictionary(doc.documentCatalog)
+            val embedded = com.tom_roush.pdfbox.pdmodel.PDEmbeddedFilesNameTreeNode()
+            val spec = com.tom_roush.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification()
+            spec.file = "attached.txt"
+            spec.embeddedFile = com.tom_roush.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile(doc, java.io.ByteArrayInputStream("SENSITIVE-ATTACHMENT".toByteArray()))
+            embedded.names = mapOf("attached.txt" to spec)
+            names.embeddedFiles = embedded
+            doc.documentCatalog.names = names
+            doc.save(src)
+        }
+        val out = file("redaction_embedded_out.pdf")
+        try {
+            PdfRedact.redact(src.path, null, out.path, listOf(PdfRedact.PageRedaction(0, listOf(listOf(10.0, 10.0, 100.0, 100.0)))), 100f, true, tempDir, OpContext.NONE)
+            org.junit.Assert.fail("Embedded content accepted for redaction")
+        } catch (e: OpError) { assertEquals(OpError.UNSUPPORTED, e.code) }
+        assertFalse(out.exists())
+    }
+
+    @Test
     fun redactionRemovesFormValuesOnRedactedPage() {
         val src = formPdf("red_form.pdf")
         val filled = file("red_form_filled.pdf")

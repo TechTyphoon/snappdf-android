@@ -10,7 +10,6 @@ import 'package:image/image.dart' as img;
 import '../../app/theme.dart';
 import '../../core/design/widgets.dart';
 import '../../core/files/file_kind.dart';
-import '../../core/platform/native_api.dart';
 import '../../core/providers.dart';
 import '../../core/tooling/inputs.dart';
 import '../../core/tooling/tool_scaffold.dart';
@@ -110,14 +109,29 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
   int? _bg = 0xFFFFFFFF; // null = keep original
   Uint8List? _mask;
   bool _masking = false;
+  int _inputRevision = 0;
   String? _error;
   bool _limit = false;
   final _maxKb = TextEditingController(text: '100');
   bool _sheet = true;
   String _sheetSize = '4x6';
 
+  String? get _customSizeError {
+    if (!_custom) return null;
+    final w = double.tryParse(_cw.text.trim()), h = double.tryParse(_ch.text.trim());
+    if (w == null || h == null || !w.isFinite || !h.isFinite) return 'Enter valid dimensions';
+    if (_customPx) {
+      if (w != w.roundToDouble() || h != h.roundToDouble() || w < 16 || h < 16 || w > 6000 || h > 6000) {
+        return 'Enter whole pixels from 16 to 6000';
+      }
+    } else if (w < 5 || h < 5 || w > 300 || h > 300) {
+      return 'Enter dimensions from 5 to 300 mm';
+    }
+    return null;
+  }
+
   PhotoPreset get _preset {
-    if (!_custom) return photoPresets[_presetIndex];
+    if (!_custom || _customSizeError != null) return photoPresets[_presetIndex];
     final w = double.tryParse(_cw.text) ?? 35, h = double.tryParse(_ch.text) ?? 45;
     return _customPx
         ? PhotoPreset('Custom', widthPx: w.round().clamp(16, 6000), heightPx: h.round().clamp(16, 6000))
@@ -132,7 +146,10 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
   }
 
   Future<void> _open(InputFile f) async {
+    if (!mounted) return;
+    final revision = ++_inputRevision;
     setState(() {
+      _masking = false;
       _input = f;
       _img = null;
       _mask = null;
@@ -140,35 +157,45 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
     });
     try {
       final loaded = await LoadedImage.load(f.path);
-      if (!mounted) return;
+      if (!mounted || revision != _inputRevision) return;
       setState(() {
         _img = loaded;
         _crop = centeredAspectRect(Size(loaded.width.toDouble(), loaded.height.toDouble()), _preset.aspect, fill: 0.9);
       });
       if (_bg != null) await _ensureMask();
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && revision == _inputRevision) setState(() => _error = '$e');
     }
   }
 
   Future<void> _ensureMask() async {
-    if (_mask != null || _input == null) return;
-    setState(() => _masking = true);
+    final input = _input;
+    if (!mounted || _mask != null || input == null || _masking) return;
+    final revision = _inputRevision;
+    setState(() {
+      _masking = true;
+      _error = null;
+    });
     try {
       final out = await ref.read(workspaceProvider).newWorkFile('mask.png');
-      final r = await ref.read(nativeApiProvider).personMask(_input!.path, out);
+      final r = await ref.read(nativeApiProvider).personMask(input.path, out);
       final bytes = await File(r.path).readAsBytes();
-      if (mounted) setState(() => _mask = bytes);
-    } on NativeError catch (e) {
-      if (mounted) setState(() => _error = 'Background could not be detected: ${e.message}');
+      if (mounted && revision == _inputRevision) setState(() => _mask = bytes);
+    } catch (e) {
+      if (mounted && revision == _inputRevision) {
+        setState(() => _error = 'Background could not be detected. Try again or keep the original.');
+      }
     } finally {
-      if (mounted) setState(() => _masking = false);
+      if (mounted && revision == _inputRevision) setState(() => _masking = false);
     }
   }
 
   void _presetChanged() {
     final img = _img;
-    if (img == null) return;
+    if (img == null || _customSizeError != null) {
+      setState(() {});
+      return;
+    }
     setState(
       () => _crop = centeredAspectRect(Size(img.width.toDouble(), img.height.toDouble()), _preset.aspect, fill: 0.9),
     );
@@ -189,10 +216,22 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
       actionIcon: Icons.portrait_rounded,
       canRun: () {
         if (_img == null) return 'Choose a portrait photo';
+        if (_customSizeError != null) return _customSizeError;
+        if (pw > kMaxImagePixels ~/ ph) return 'The requested dimensions are too large';
         if (_bg != null && _mask == null) {
           return _masking ? 'Detecting background…' : 'Background not detected; choose “Keep original”';
         }
-        if (_limit && (double.tryParse(_maxKb.text) ?? 0) <= 0) return 'Enter the maximum size';
+        if (_limit) {
+          final limit = double.tryParse(_maxKb.text.replaceAll(',', '.'));
+          if (limit == null || !limit.isFinite || limit < 1 || limit > 1000000) return 'Enter a size from 1 KB to 1 GB';
+        }
+        if (_sheet && !preset.isPixels) {
+          final (sw, sh) = _sheetSize == '4x6'
+              ? (6 * _dpi, 4 * _dpi)
+              : ((297 / 25.4 * _dpi).round(), (210 / 25.4 * _dpi).round());
+          final gap = (2 / 25.4 * _dpi).round();
+          if (pw + 2 * gap > sw || ph + 2 * gap > sh) return 'This photo does not fit on the selected print sheet';
+        }
         return null;
       },
       body: Column(
@@ -202,7 +241,20 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
             inputs: [?_input],
             accept: Accept.image,
             emptyLabel: 'Take or choose a portrait photo',
-            onChanged: (l) => l.isEmpty ? setState(() => _input = _img = null) : _open(l.first),
+            onChanged: (l) {
+              if (l.isNotEmpty) {
+                _open(l.first);
+              } else {
+                ++_inputRevision;
+                setState(() {
+                  _input = null;
+                  _img = null;
+                  _mask = null;
+                  _masking = false;
+                  _error = null;
+                });
+              }
+            },
           ),
           const SizedBox(height: Gaps.l),
           const MessageBanner(
@@ -305,7 +357,10 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
                 ),
               ],
               const SizedBox(height: Gaps.s),
-              Text('Output: $pw × $ph px', style: t.bodySmall),
+              if (_customSizeError != null)
+                Text(_customSizeError!, style: TextStyle(color: Theme.of(context).colorScheme.error))
+              else
+                Text('Output: $pw × $ph px', style: t.bodySmall),
             ],
           ),
           if (_img != null && _crop != null) ...[
@@ -412,7 +467,7 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
         final ws = ref.read(workspaceProvider);
         final api = ref.read(nativeApiProvider);
         final c = _crop!;
-        final maxBytes = _limit ? ((double.tryParse(_maxKb.text) ?? 0) * 1024).round() : null;
+        final maxBytes = _limit ? ((double.tryParse(_maxKb.text.replaceAll(',', '.')) ?? 0) * 1024).round() : null;
         job.message.value = 'Creating photo…';
         final r = await processImage(
           _img!.bytes,
@@ -432,8 +487,12 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
         final out = await ws.newWorkFile(name);
         await File(out).writeAsBytes(r.bytes, flush: true);
         outputs.add(OutputFile(out, name));
+        final probe = probeImage(await File(out).readAsBytes());
         final checks = <Check>[
-          Check('Exactly $pw × $ph px', r.width == pw && r.height == ph),
+          Check(
+            'Exactly $pw × $ph px in JPG',
+            probe.width == pw && probe.height == ph && probe.format == ImgFormat.jpeg,
+          ),
           if (maxBytes != null)
             Check('At most ${formatBytes(maxBytes)} (got ${formatBytes(r.bytes.length)})', r.targetMet),
           if (_upscaled(c, pw))
@@ -461,6 +520,17 @@ class _PassportPhotoScreenState extends ConsumerState<PassportPhotoScreen> {
           await api.imagesToPdf([sheetPath], pdfPath, pageSize: 'dpi', dpi: _dpi.toDouble(), quality: 'original');
           outputs.add(OutputFile(pdfPath, pdfName));
           checks.add(Check('${sheet.$2} photos on the sheet', sheet.$2 > 0));
+          final sheetInfo = await api.pdfInfo(pdfPath);
+          final size = sheetInfo.pages.firstOrNull;
+          checks.add(
+            Check(
+              'Print PDF has one page at the selected physical size',
+              sheetInfo.pageCount == 1 &&
+                  size != null &&
+                  (size.width - sw * 72 / _dpi).abs() < 0.1 &&
+                  (size.height - sh * 72 / _dpi).abs() < 0.1,
+            ),
+          );
         }
         return ToolResult(
           headline: 'Photo ready · $pw × $ph px',

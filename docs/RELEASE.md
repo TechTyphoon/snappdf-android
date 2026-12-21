@@ -31,5 +31,5 @@ Push a tag `vX.Y.Z` or run the **Release build** workflow manually. It fails if 
 - The application ID is `com.techtyphoon.snappdf`, which is what Google Play has published and is permanent. The Kotlin namespace `com.snappdf.pro` is separate and does not need to match.
 - Sign with the same upload key as the earlier uploads, or Play Console rejects the bundle.
 - Run the full test suite, including `connectedDebugAndroidTest` and `integration_test`, on physical devices.
-- Prepare the store listing, screenshots and a privacy policy URL. The Data safety form: no data collected or shared; files processed on device.
+- Prepare the store listing, screenshots and a privacy policy URL. Review the current Google Play Data safety form against the app and all SDK behavior. PDF/image processing is on-device, but Google ML Kit can collect and send diagnostic and usage metrics. Check [ML Kit Android data disclosure](https://developers.google.com/ml-kit/android-data-disclosure) and the scanner dependencies before declaring collection or sharing status; the release manifest alone does not establish no data collection.
 - Check that the release manifest has no network or storage permissions (CI does this with `aapt2 dump permissions`).

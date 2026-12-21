@@ -21,7 +21,7 @@ abstract final class Radii {
   static const double xl = 28;
 }
 
-const _seed = Color(0xFF2E5BDA);
+const _seed = Color(0xFF234E72);
 
 ThemeData buildTheme(Brightness brightness) {
   final isDark = brightness == Brightness.dark;
@@ -51,7 +51,7 @@ ThemeData buildTheme(Brightness brightness) {
     scaffoldBackgroundColor: scheme.surface,
     visualDensity: VisualDensity.standard,
     materialTapTargetSize: MaterialTapTargetSize.padded,
-    splashFactory: InkSparkle.splashFactory,
+    splashFactory: InkRipple.splashFactory,
     appBarTheme: AppBarTheme(
       backgroundColor: scheme.surface,
       foregroundColor: scheme.onSurface,
@@ -82,7 +82,7 @@ ThemeData buildTheme(Brightness brightness) {
       color: scheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(Radii.l),
+        borderRadius: BorderRadius.circular(Radii.m),
         side: BorderSide(color: scheme.outlineVariant.withValues(alpha: isDark ? 0.6 : 0.8)),
       ),
       clipBehavior: Clip.antiAlias,
@@ -106,7 +106,7 @@ ThemeData buildTheme(Brightness brightness) {
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        minimumSize: const Size(48, 44),
+        minimumSize: const Size(48, 48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.s)),
         textStyle: text.labelLarge,
       ),
@@ -151,7 +151,7 @@ ThemeData buildTheme(Brightness brightness) {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: SegmentedButton.styleFrom(
-        minimumSize: const Size(48, 44),
+        minimumSize: const Size(48, 48),
         textStyle: text.labelLarge!.copyWith(fontWeight: FontWeight.w500),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.m)),
       ),

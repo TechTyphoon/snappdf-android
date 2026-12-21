@@ -31,8 +31,14 @@ object PdfSecurity {
         permissions: Permissions,
     ) {
         if (userPassword.isEmpty()) throw OpError.badArgs("Enter a password.")
-        if (userPassword.length > 127) throw OpError.badArgs("Passwords can be at most 127 characters.")
+        if (userPassword.toByteArray(Charsets.UTF_8).size > 127 ||
+            (ownerPassword?.toByteArray(Charsets.UTF_8)?.size ?: 0) > 127) {
+            throw OpError.badArgs("Passwords can be at most 127 UTF-8 bytes.")
+        }
+        val restricted = !permissions.print || !permissions.copy || !permissions.modify || !permissions.annotate || !permissions.fillForms
+        if (restricted && ownerPassword == userPassword) throw OpError.badArgs("Owner and open passwords must differ when restricting permissions.")
         PdfDocs.use(input, currentPassword) { doc ->
+            PdfDocs.requireModifyPermission(doc)
             if (doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
             val ap = AccessPermission().apply {
                 setCanPrint(permissions.print)

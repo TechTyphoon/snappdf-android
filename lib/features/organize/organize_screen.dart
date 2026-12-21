@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,6 +39,7 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
   OrganizerModel? _model;
   final Set<int> _selected = {};
   bool _busy = false;
+  bool _opening = false;
   double? _progress;
   String? _error;
 
@@ -47,7 +50,9 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
     super.initState();
     final pdf = widget.initial.where((f) => f.kind == FileKind.pdf).firstOrNull;
     if (pdf != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _openMain(pdf));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openMain(pdf));
+      });
     }
   }
 
@@ -61,34 +66,48 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
 
   Future<_Source?> _openSource(InputFile f) async {
     final info = await probePdf(context, _api, f);
-    if (info == null) return null;
+    if (info == null || !mounted) return null;
+    if (info.pageCount < 1 || info.pages.length != info.pageCount) {
+      throw NativeError(NativeError.invalidFile, 'This PDF has no usable pages.');
+    }
     final doc = await PdfDocument.openFile(f.path, passwordProvider: createSimplePasswordProvider(f.password));
     return _Source(f, info, doc);
   }
 
   Future<void> _openMain(InputFile f) async {
+    if (_opening || _model != null || !mounted) return;
+    setState(() {
+      _opening = true;
+      _error = null;
+    });
     try {
       final src = await _openSource(f);
-      if (src == null || !mounted) return;
+      if (src == null) return;
+      if (!mounted) {
+        await src.document.dispose();
+        return;
+      }
       setState(() {
         _sources.add(src);
         _model = OrganizerModel(src.info.pageCount);
       });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
   }
 
   Future<void> _pickMain() async {
     final picked = await pickInputs(context, ref, accept: Accept.pdf);
-    if (picked.isNotEmpty) await _openMain(picked.first);
+    if (picked.isNotEmpty && mounted) await _openMain(picked.first);
   }
 
   int get _insertAt {
     final m = _model!;
     if (_selected.isEmpty) return m.length;
     final idx = m.pages.lastIndexWhere((p) => _selected.contains(p.id));
-    return idx + 1;
+    return idx < 0 ? m.length : idx + 1;
   }
 
   Future<void> _addMenu() async {
@@ -128,25 +147,33 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
         var w = 595.0, h = 842.0;
         if (ref0 != null) {
           if (ref0.isBlank) {
-            w = ref0.blankWidth!;
-            h = ref0.blankHeight!;
+            (w, h) = ref0.visibleSize(ref0.blankWidth!, ref0.blankHeight!);
           } else {
             final ps = _sources[ref0.source].info.pages[ref0.index];
-            final swap = (ref0.rotate ~/ 90).isOdd;
-            w = swap ? ps.height : ps.width;
-            h = swap ? ps.width : ps.height;
+            (w, h) = ref0.visibleSize(ps.width, ps.height);
           }
         }
         setState(() => _model!.insertBlank(at, w, h));
       case 'pdf':
         final picked = await pickInputs(context, ref, accept: Accept.pdf);
         if (picked.isEmpty || !mounted) return;
-        final src = await _openSource(picked.first);
-        if (src == null) return;
-        setState(() {
-          _sources.add(src);
-          _model!.insertSource(_sources.length - 1, src.info.pageCount, at);
-        });
+        setState(() => _busy = true);
+        try {
+          final src = await _openSource(picked.first);
+          if (src == null) return;
+          if (!mounted) {
+            await src.document.dispose();
+            return;
+          }
+          setState(() {
+            _sources.add(src);
+            _model!.insertSource(_sources.length - 1, src.info.pageCount, at);
+          });
+        } catch (e) {
+          if (mounted) showMessage(context, 'Could not add PDF: $e');
+        } finally {
+          if (mounted) setState(() => _busy = false);
+        }
       case 'images':
         final images = await pickInputs(context, ref, accept: Accept.image, multiple: true);
         if (images.isEmpty || !mounted) return;
@@ -156,14 +183,16 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
           await _api.imagesToPdf([for (final i in images) i.path], out);
           final input = InputFile(path: out, name: 'Images', size: 0);
           final src = await _openSource(input);
-          if (src != null && mounted) {
+          if (src != null && !mounted) {
+            await src.document.dispose();
+          } else if (src != null) {
             setState(() {
               _sources.add(src);
               _model!.insertSource(_sources.length - 1, src.info.pageCount, at);
             });
           }
-        } on NativeError catch (e) {
-          if (mounted) showMessage(context, e.message);
+        } catch (e) {
+          if (mounted) showMessage(context, 'Could not add images: $e');
         } finally {
           if (mounted) setState(() => _busy = false);
         }
@@ -172,46 +201,129 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
 
   Future<void> _crop() async {
     final result = await showDialog<List<double>?>(context: context, builder: (context) => const _CropDialog());
-    if (result == null) return;
+    if (result == null || !mounted || _busy) return;
     setState(() => _model!.setCrop(_selected, result.every((v) => v == 0) ? null : result));
   }
 
+  /// Prompt for the correct source owner password before assembling. Native
+  /// output removes encryption and must independently recheck permission.
+  Future<void> _authorize(_Source source) async {
+    var info = await _api.pdfInfo(source.input.path, password: source.input.password);
+    var attempts = 0;
+    while (!info.canModifyUnrestricted) {
+      if (!mounted || attempts >= 4) {
+        throw NativeError(NativeError.restricted, 'Owner permission required for ${source.input.name}.');
+      }
+      final pw = await askPassword(context, source.input.name, owner: true, wrong: attempts > 0);
+      if (pw == null) throw NativeError(NativeError.cancelled, 'Cancelled.');
+      attempts++;
+      try {
+        info = await _api.pdfInfo(source.input.path, password: pw);
+        source.input.password = pw;
+      } on NativeError catch (e) {
+        if (e.code != NativeError.passwordRequired && e.code != NativeError.wrongPassword) rethrow;
+      }
+    }
+  }
+
   Future<void> _save({bool selectionOnly = false}) async {
+    if (_busy) return;
     final model = _model!;
     final main = _sources.first.input;
     final ws = ref.read(workspaceProvider);
     final name = derivedName(main.name, selectionOnly ? 'extract' : 'organized', extension: 'pdf');
-    final out = await ws.newWorkFile(name);
-    final pages = model.toArgs(selectionOnly ? _selected : null);
+    final selectedPages = model.pages.where((p) => !selectionOnly || _selected.contains(p.id)).toList();
+    // Keep the original base document even if all its pages were deleted;
+    // omit unused inserted sources after undo or deletion.
+    final sourceIndices = <int>{
+      0,
+      for (final page in selectedPages)
+        if (!page.isBlank) page.source,
+    }.toList();
+    final sources = [for (final i in sourceIndices) _sources[i]];
+    final pages = [
+      for (final page in selectedPages)
+        {...page.toArgs(), if (!page.isBlank) 'source': sourceIndices.indexOf(page.source)},
+    ];
+    if (pages.isEmpty) {
+      showMessage(context, 'Select at least one page.');
+      return;
+    }
+    String? pending;
     setState(() {
       _busy = true;
       _error = null;
       _progress = null;
     });
     try {
-      await withOwnerPassword(
-        this,
-        main,
-        () => _api.assemble([for (final s in _sources) (path: s.input.path, password: s.input.password)], pages, out),
+      final out = await ws.newWorkFile(name);
+      pending = out;
+      for (final source in sources) {
+        await _authorize(source);
+        if (!mounted) return;
+      }
+      await _api.assemble(
+        [for (final source in sources) (path: source.input.path, password: source.input.password)],
+        pages,
+        out,
       );
+      if (!mounted) return;
       final checks = await verifyPdf(_api, out, expectedPages: pages.length);
+      if (!mounted) return;
+      if (checks.any((c) => !c.passed)) {
+        throw NativeError(NativeError.invalidFile, 'Output verification failed. Nothing was saved.');
+      }
+      final actual = await _api.pdfInfo(out);
+      if (!mounted) return;
+      bool geometryMatches(int i) {
+        final page = selectedPages[i];
+        final base = page.isBlank
+            ? PdfPageSize(page.blankWidth!, page.blankHeight!, 0)
+            : _sources[page.source].info.pages[page.index];
+        final (w, h) = page.visibleSize(base.width, base.height);
+        final actualPage = actual.pages[i];
+        final rotation = ((base.rotation + page.rotate) % 360 + 360) % 360;
+        return (actualPage.width - w).abs() < 0.1 &&
+            (actualPage.height - h).abs() < 0.1 &&
+            actualPage.rotation == rotation;
+      }
+
+      if (actual.pages.length != selectedPages.length ||
+          !List.generate(selectedPages.length, geometryMatches).every((ok) => ok)) {
+        throw NativeError(
+          NativeError.invalidFile,
+          'Output page dimensions or orientation did not match your layout. Nothing was saved.',
+        );
+      }
       final r = await ref
           .read(libraryProvider.notifier)
           .addOutput(out, name, action: selectionOnly ? 'Extract pages' : 'Organize pages');
+      pending = null;
       if (!mounted) return;
-      final ok = checks.every((c) => c.passed);
       showMessage(
         context,
-        ok ? 'Saved “$name” (${pages.length} pages)' : 'Saved, but verification failed',
+        'Saved “$name” (${pages.length} pages)',
         action: SnackBarAction(label: 'Open', onPressed: () => openEntry(context, r.entry)),
       );
       if (!selectionOnly) context.pop();
-    } on NativeError catch (e) {
-      if (mounted && !e.isCancelled) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted && (e is! NativeError || !e.isCancelled)) setState(() => _error = '$e');
     } finally {
+      if (pending != null) {
+        try {
+          await File(pending).delete();
+        } on FileSystemException {
+          /* absent or already moved */
+        }
+      }
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  void _changeHistory(VoidCallback change) => setState(() {
+    change();
+    _selected.retainAll(_model!.pages.map((p) => p.id));
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -219,15 +331,12 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
     if (model == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Organize pages')),
-        body: _error != null
-            ? Padding(
-                padding: const EdgeInsets.all(Gaps.page),
-                child: MessageBanner(kind: BannerKind.error, message: _error!),
-              )
+        body: _opening
+            ? const Center(child: CircularProgressIndicator())
             : EmptyState(
                 icon: Icons.grid_view_rounded,
                 title: 'Reorder, rotate and delete pages',
-                message: 'Choose a PDF to see its pages.',
+                message: _error ?? 'Choose a PDF to see its pages.',
                 action: FilledButton.icon(
                   onPressed: _pickMain,
                   icon: const Icon(Icons.add_rounded),
@@ -237,6 +346,7 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
       );
     }
     final selecting = _selected.isNotEmpty;
+    final selectedIndex = _selected.length == 1 ? model.pages.indexWhere((p) => _selected.contains(p.id)) : -1;
     final width = MediaQuery.sizeOf(context).width;
     final columns = width > 900
         ? 5
@@ -246,9 +356,9 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
         ? 2
         : 3;
     return PopScope(
-      canPop: !model.isModified || _busy,
+      canPop: !_busy && !model.isModified,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
+        if (didPop || _busy) return;
         final discard = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
@@ -269,19 +379,19 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
               ? IconButton(
                   tooltip: 'Clear selection',
                   icon: const Icon(Icons.close_rounded),
-                  onPressed: () => setState(_selected.clear),
+                  onPressed: _busy ? null : () => setState(_selected.clear),
                 )
               : null,
           actions: [
             IconButton(
               tooltip: 'Undo',
               icon: const Icon(Icons.undo_rounded),
-              onPressed: model.canUndo ? () => setState(model.undo) : null,
+              onPressed: !_busy && model.canUndo ? () => _changeHistory(model.undo) : null,
             ),
             IconButton(
               tooltip: 'Redo',
               icon: const Icon(Icons.redo_rounded),
-              onPressed: model.canRedo ? () => setState(model.redo) : null,
+              onPressed: !_busy && model.canRedo ? () => _changeHistory(model.redo) : null,
             ),
             IconButton(
               tooltip: selecting ? 'Insert after selection' : 'Add pages',
@@ -290,100 +400,127 @@ class _OrganizeScreenState extends ConsumerState<OrganizeScreen> {
             ),
           ],
         ),
-        body: Column(
-          children: [
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(Gaps.page, 0, Gaps.page, Gaps.s),
-                child: MessageBanner(kind: BannerKind.error, message: _error!),
-              ),
-            if (_busy) LinearProgressIndicator(value: _progress),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.xs, Gaps.page, Gaps.s),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${pages(model.length)} · tap to select, long-press and drag to move',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      if (_selected.length == model.length) {
-                        _selected.clear();
-                      } else {
-                        _selected.addAll(model.pages.map((p) => p.id));
-                      }
-                    }),
-                    child: Text(_selected.length == model.length ? 'Select none' : 'Select all'),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: GridView.builder(
-                padding: const EdgeInsets.fromLTRB(Gaps.l, 0, Gaps.l, Gaps.xl),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: Gaps.m,
-                  crossAxisSpacing: Gaps.m,
-                  childAspectRatio: 0.72,
+        body: AbsorbPointer(
+          absorbing: _busy,
+          child: Column(
+            children: [
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(Gaps.page, 0, Gaps.page, Gaps.s),
+                  child: MessageBanner(kind: BannerKind.error, message: _error!),
                 ),
-                itemCount: model.length,
-                itemBuilder: (context, i) => _buildCell(i, model.pages[i]),
+              if (_busy) LinearProgressIndicator(value: _progress),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.xs, Gaps.page, Gaps.s),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${pages(model.length)} · tap to select, long-press and drag to move',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() {
+                        if (_selected.length == model.length) {
+                          _selected.clear();
+                        } else {
+                          _selected.addAll(model.pages.map((p) => p.id));
+                        }
+                      }),
+                      child: Text(_selected.length == model.length ? 'Select none' : 'Select all'),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+              Expanded(
+                child: GridView.builder(
+                  padding: const EdgeInsets.fromLTRB(Gaps.l, 0, Gaps.l, Gaps.xl),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisSpacing: Gaps.m,
+                    crossAxisSpacing: Gaps.m,
+                    childAspectRatio: 0.72,
+                  ),
+                  itemCount: model.length,
+                  itemBuilder: (context, i) => _buildCell(i, model.pages[i]),
+                ),
+              ),
+            ],
+          ),
         ),
         bottomNavigationBar: SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(Gaps.s, Gaps.xs, Gaps.page, Gaps.m),
-            child: selecting
-                ? Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Rotate left',
-                        icon: const Icon(Icons.rotate_left_rounded),
-                        onPressed: () => setState(() => model.rotate(_selected, -90)),
-                      ),
-                      IconButton(
-                        tooltip: 'Rotate right',
-                        icon: const Icon(Icons.rotate_right_rounded),
-                        onPressed: () => setState(() => model.rotate(_selected, 90)),
-                      ),
-                      IconButton(
-                        tooltip: 'Duplicate',
-                        icon: const Icon(Icons.copy_all_outlined),
-                        onPressed: () => setState(() => model.duplicate(_selected)),
-                      ),
-                      IconButton(tooltip: 'Crop', icon: const Icon(Icons.crop_rounded), onPressed: _crop),
-                      IconButton(
-                        tooltip: 'Delete',
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () {
-                          if (_selected.length >= model.length) {
-                            showMessage(context, 'A PDF needs at least one page.');
-                            return;
-                          }
-                          setState(() {
-                            model.delete(_selected);
-                            _selected.clear();
-                          });
-                        },
-                      ),
-                      const Spacer(),
-                      FilledButton.tonal(
-                        onPressed: _busy ? null : () => _save(selectionOnly: true),
-                        child: const Text('Extract'),
-                      ),
-                    ],
-                  )
-                : FilledButton.icon(
-                    onPressed: _busy || !model.isModified ? null : _save,
-                    icon: const Icon(Icons.save_outlined),
-                    label: Text(model.isModified ? 'Save as new PDF' : 'No changes yet'),
-                  ),
+            child: AbsorbPointer(
+              absorbing: _busy,
+              child: selecting
+                  ? Wrap(
+                      alignment: WrapAlignment.center,
+                      runSpacing: Gaps.xs,
+                      children: [
+                        if (selectedIndex >= 0) ...[
+                          IconButton(
+                            tooltip: 'Move page earlier',
+                            icon: const Icon(Icons.arrow_upward_rounded),
+                            onPressed: selectedIndex > 0
+                                ? () => setState(() => model.move(selectedIndex, selectedIndex - 1))
+                                : null,
+                          ),
+                          IconButton(
+                            tooltip: 'Move page later',
+                            icon: const Icon(Icons.arrow_downward_rounded),
+                            onPressed: selectedIndex < model.length - 1
+                                ? () => setState(() => model.move(selectedIndex, selectedIndex + 1))
+                                : null,
+                          ),
+                        ],
+                        IconButton(
+                          tooltip: 'Rotate left',
+                          icon: const Icon(Icons.rotate_left_rounded),
+                          onPressed: () => setState(() => model.rotate(_selected, -90)),
+                        ),
+                        IconButton(
+                          tooltip: 'Rotate right',
+                          icon: const Icon(Icons.rotate_right_rounded),
+                          onPressed: () => setState(() => model.rotate(_selected, 90)),
+                        ),
+                        IconButton(
+                          tooltip: 'Duplicate',
+                          icon: const Icon(Icons.copy_all_outlined),
+                          onPressed: () => setState(() => model.duplicate(_selected)),
+                        ),
+                        IconButton(
+                          tooltip: 'Crop',
+                          icon: const Icon(Icons.crop_rounded),
+                          onPressed: model.pages.any((p) => _selected.contains(p.id) && !p.isBlank) ? _crop : null,
+                        ),
+                        IconButton(
+                          tooltip: 'Delete',
+                          icon: const Icon(Icons.delete_outline_rounded),
+                          onPressed: () {
+                            if (_selected.length >= model.length) {
+                              showMessage(context, 'A PDF needs at least one page.');
+                              return;
+                            }
+                            setState(() {
+                              model.delete(_selected);
+                              _selected.clear();
+                            });
+                          },
+                        ),
+                        FilledButton.tonal(
+                          onPressed: _busy ? null : () => _save(selectionOnly: true),
+                          child: const Text('Extract'),
+                        ),
+                      ],
+                    )
+                  : FilledButton.icon(
+                      onPressed: _busy || !model.isModified ? null : _save,
+                      icon: const Icon(Icons.save_outlined),
+                      label: Text(model.isModified ? 'Save as new PDF' : 'No changes yet'),
+                    ),
+            ),
           ),
         ),
       ),
@@ -474,6 +611,36 @@ class _PageCell extends StatelessWidget {
         maximumDpi: 72,
         backgroundColor: Colors.white,
       );
+      final crop = page.crop;
+      if (crop != null) {
+        final ps = src.info.pages[page.index];
+        final full = page.copyWith(clearCrop: true).visibleSize(ps.width, ps.height);
+        final visible = page.visibleSize(ps.width, ps.height);
+        final fullThumb = thumb;
+        thumb = LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = math.min(constraints.maxWidth / visible.$1, constraints.maxHeight / visible.$2);
+            if (!scale.isFinite || scale <= 0) return const SizedBox.shrink();
+            final w = full.$1 * scale, h = full.$2 * scale;
+            return Center(
+              child: SizedBox(
+                width: visible.$1 * scale,
+                height: visible.$2 * scale,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: w,
+                    maxWidth: w,
+                    minHeight: h,
+                    maxHeight: h,
+                    child: Transform.translate(offset: Offset(-crop[0] * w, -crop[1] * h), child: fullThumb),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      }
     }
     return Semantics(
       button: true,

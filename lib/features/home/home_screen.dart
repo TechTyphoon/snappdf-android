@@ -11,20 +11,29 @@ import '../../core/tooling/tool_scaffold.dart';
 import '../files/file_tile.dart';
 import '../tools/tool_registry.dart';
 
-const _quick = ['scan', 'images_to_pdf', 'compress_pdf', 'merge_pdf', 'sign_pdf', 'compress_image'];
+const _quick = ['images_to_pdf', 'compress_pdf', 'merge_pdf', 'sign_pdf'];
 
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
   Future<void> _openPdf(BuildContext context, WidgetRef ref) async {
-    final picked = await pickInputs(context, ref, accept: Accept.pdf);
-    if (picked.isEmpty || !context.mounted) return;
-    final f = picked.first;
-    final store = ref.read(libraryStoreProvider);
-    final entry = f.libraryId != null
-        ? store.byId(f.libraryId!)!
-        : (await ref.read(libraryProvider.notifier).addImported(f.path, f.name)).entry;
-    if (context.mounted) openEntry(context, entry);
+    try {
+      final picked = await pickInputs(context, ref, accept: Accept.pdf);
+      if (picked.isEmpty || !context.mounted) return;
+      final f = picked.first;
+      final store = ref.read(libraryStoreProvider);
+      final entry = f.libraryId != null
+          ? store.byId(f.libraryId!)
+          : (await ref.read(libraryProvider.notifier).addImported(f.path, f.name)).entry;
+      if (!context.mounted) return;
+      if (entry == null) {
+        showMessage(context, 'This file is no longer in your library.');
+        return;
+      }
+      openEntry(context, entry);
+    } catch (_) {
+      if (context.mounted) showMessage(context, 'Could not open this PDF. Try choosing the file again.');
+    }
   }
 
   @override
@@ -34,154 +43,129 @@ class HomeScreen extends ConsumerWidget {
     final recent = store.query().take(5).toList();
     final t = Theme.of(context).textTheme;
     final s = Theme.of(context).colorScheme;
-    final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 720 ? 6 : 3;
     return Scaffold(
       body: SafeArea(
-        child: CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.l, Gaps.page, 0),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.l, Gaps.page, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const ToneIcon(Icons.description_rounded, size: 36),
-                        const SizedBox(width: Gaps.m),
-                        Text('SnapPDF', style: t.headlineSmall),
+                        Row(
+                          children: [
+                            const ToneIcon(Icons.description_rounded, size: 36),
+                            const SizedBox(width: Gaps.m),
+                            Expanded(child: Text('SnapPDF', style: t.headlineSmall)),
+                          ],
+                        ),
+                        const SizedBox(height: Gaps.s),
+                        Text('Work with your documents', style: t.bodyMedium!.copyWith(color: s.onSurfaceVariant)),
+                        const SizedBox(height: Gaps.l),
+                        Material(
+                          type: MaterialType.transparency,
+                          child: _SearchEntry(onTap: () => context.push('/search')),
+                        ),
+                        const SizedBox(height: Gaps.l),
+                        _AdaptiveActions(
+                          minItemWidth: 155,
+                          equalHeight: true,
+                          children: [
+                            FilledButton(
+                              onPressed: () => context.push('/tool/scan'),
+                              style: FilledButton.styleFrom(padding: const EdgeInsets.all(Gaps.l)),
+                              child: const _PrimaryLabel(Icons.document_scanner_outlined, 'Scan document'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () => _openPdf(context, ref),
+                              style: OutlinedButton.styleFrom(padding: const EdgeInsets.all(Gaps.l)),
+                              child: const _PrimaryLabel(Icons.folder_open_rounded, 'Open a PDF'),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
-                    const SizedBox(height: Gaps.l),
-                    Hero(
-                      tag: 'search',
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: _SearchEntry(onTap: () => context.push('/search')),
-                      ),
-                    ),
-                    const SizedBox(height: Gaps.l),
-                    Card(
-                      color: s.primaryContainer,
-                      child: InkWell(
-                        onTap: () => _openPdf(context, ref),
-                        child: Padding(
-                          padding: const EdgeInsets.all(Gaps.l),
-                          child: Row(
-                            children: [
-                              Icon(Icons.folder_open_rounded, color: s.onPrimaryContainer, size: 28),
-                              const SizedBox(width: Gaps.l),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Open a PDF', style: t.titleMedium!.copyWith(color: s.onPrimaryContainer)),
-                                    Text(
-                                      'View, search, sign and edit',
-                                      style: t.bodyMedium!.copyWith(color: s.onPrimaryContainer),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(Icons.chevron_right_rounded, color: s.onPrimaryContainer),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SliverToBoxAdapter(child: SectionHeader('Quick actions')),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
-              sliver: SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: Gaps.m,
-                  crossAxisSpacing: Gaps.m,
-                  // Fixed height that grows with the user's text size.
-                  mainAxisExtent: 76 + MediaQuery.textScalerOf(context).scale(40),
-                ),
-                delegate: SliverChildListDelegate([
-                  for (final id in _quick)
-                    if (toolById(id) case final tool?)
-                      _QuickAction(tool: tool, onTap: () => context.push('/tool/${tool.id}')),
-                ]),
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.xl, Gaps.page, 0),
-                child: Card(
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: Gaps.l, vertical: Gaps.s),
-                    leading: const ToneIcon(Icons.auto_awesome_rounded, tone: Tone.secondary),
-                    title: const Text('Smart File Fix'),
-                    subtitle: const Text(
-                      'Need a 200 KB JPG or a 2 MB PDF for an application? Describe it and SnapPDF does the rest.',
-                    ),
-                    onTap: () => context.push('/tool/smart_fix'),
                   ),
                 ),
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: SectionHeader(
-                'Recent files',
-                action: recent.isEmpty
-                    ? null
-                    : TextButton(onPressed: () => context.go('/files'), child: const Text('See all')),
-              ),
-            ),
-            if (recent.isEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
+                const SliverToBoxAdapter(child: SectionHeader('Quick actions')),
+                SliverPadding(
                   padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
-                  child: Text(
-                    'Files you create or open appear here. Everything stays on this device.',
-                    style: t.bodyMedium!.copyWith(color: s.onSurfaceVariant),
+                  sliver: SliverToBoxAdapter(
+                    child: _AdaptiveActions(
+                      minItemWidth: 145,
+                      children: [
+                        for (final id in _quick)
+                          if (toolById(id) case final tool?)
+                            ToolTile(
+                              icon: tool.icon,
+                              title: tool.title,
+                              onTap: () => context.push('/tool/${tool.id}'),
+                              tone: tool.tone,
+                            ),
+                      ],
+                    ),
                   ),
                 ),
-              )
-            else
-              SliverList.list(children: [for (final e in recent) LibraryFileTile(entry: e)]),
-            const SliverToBoxAdapter(child: SizedBox(height: Gaps.xxl)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickAction extends StatelessWidget {
-  const _QuickAction({required this.tool, required this.onTap});
-  final ToolDef tool;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
-    return Card(
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: Gaps.s, vertical: Gaps.m),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              ToneIcon(tool.icon, tone: tool.tone, size: 44),
-              const SizedBox(height: Gaps.s),
-              Text(
-                tool.title,
-                style: t.labelLarge,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+                SliverToBoxAdapter(
+                  child: SectionHeader(
+                    'Recent files',
+                    action: TextButton(onPressed: () => context.go('/files'), child: const Text('See all')),
+                  ),
+                ),
+                if (recent.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
+                      child: Text(
+                        'Files you create or open appear here.',
+                        style: t.bodyMedium!.copyWith(color: s.onSurfaceVariant),
+                      ),
+                    ),
+                  )
+                else
+                  SliverList.list(children: [for (final e in recent) LibraryFileTile(entry: e)]),
+                const SliverToBoxAdapter(child: SectionHeader('More ways to work')),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      children: [
+                        const Divider(),
+                        ToolTile(
+                          icon: Icons.rule_rounded,
+                          title: 'Smart File Fix',
+                          subtitle: 'Plan a file conversion or size target, then check the result.',
+                          tone: Tone.secondary,
+                          onTap: () => context.push('/tool/smart_fix'),
+                        ),
+                        const Divider(),
+                        ToolTile(
+                          icon: Icons.photo_size_select_small_rounded,
+                          title: 'Compress images',
+                          subtitle: 'Resize or reduce file size',
+                          tone: Tone.tertiary,
+                          onTap: () => context.push('/tool/compress_image'),
+                        ),
+                        const Divider(),
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: Gaps.s),
+                          leading: const Icon(Icons.apps_rounded),
+                          title: const Text('Browse all tools'),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => context.go('/tools'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: Gaps.xxl)),
+              ],
+            ),
           ),
         ),
       ),
@@ -189,17 +173,63 @@ class _QuickAction extends StatelessWidget {
   }
 }
 
+class _PrimaryLabel extends StatelessWidget {
+  const _PrimaryLabel(this.icon, this.label);
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Icon(icon, size: 24),
+      const SizedBox(width: Gaps.s),
+      Expanded(child: Text(label)),
+    ],
+  );
+}
+
+/// Fit labels at their actual text scale and use available content width,
+/// including when the shell's navigation rail reduces the tablet workspace.
+class _AdaptiveActions extends StatelessWidget {
+  const _AdaptiveActions({required this.children, required this.minItemWidth, this.equalHeight = false});
+  final List<Widget> children;
+  final double minItemWidth;
+  final bool equalHeight;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final textScale = (MediaQuery.textScalerOf(context).scale(16) / 16).clamp(1.0, 3.0);
+      final pairWidth = (constraints.maxWidth - Gaps.s) / 2;
+      final twoColumns = pairWidth >= minItemWidth * textScale;
+      if (equalHeight && twoColumns && children.length == 2) {
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: children[0]),
+              const SizedBox(width: Gaps.s),
+              Expanded(child: children[1]),
+            ],
+          ),
+        );
+      }
+      return Wrap(
+        spacing: Gaps.s,
+        runSpacing: Gaps.s,
+        children: [
+          for (final child in children) SizedBox(width: twoColumns ? pairWidth : constraints.maxWidth, child: child),
+        ],
+      );
+    },
+  );
+}
+
 class ToolsScreen extends StatelessWidget {
   const ToolsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 900
-        ? 4
-        : width >= 600
-        ? 3
-        : 2;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Tools'),
@@ -211,37 +241,51 @@ class ToolsScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: CustomScrollView(
-        slivers: [
-          for (final cat in ToolCategory.values) ...[
-            SliverToBoxAdapter(
-              child: SectionHeader(cat.label, padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.l, Gaps.page, Gaps.s)),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
-              sliver: SliverGrid(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: Gaps.m,
-                  crossAxisSpacing: Gaps.m,
-                  // Icon + padding, plus one title line and two subtitle lines at the user's text size.
-                  mainAxisExtent: 88 + MediaQuery.textScalerOf(context).scale(56),
-                ),
-                delegate: SliverChildListDelegate([
-                  for (final tool in allTools.where((t) => t.category == cat))
-                    ToolTile(
-                      icon: tool.icon,
-                      title: tool.title,
-                      subtitle: tool.subtitle,
-                      tone: tool.tone,
-                      onTap: () => context.push('/tool/${tool.id}'),
+      body: SafeArea(
+        top: false,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: CustomScrollView(
+              slivers: [
+                for (final cat in ToolCategory.values) ...[
+                  SliverToBoxAdapter(
+                    child: SectionHeader(
+                      cat.label,
+                      padding: const EdgeInsets.fromLTRB(Gaps.page, Gaps.l, Gaps.page, Gaps.s),
                     ),
-                ]),
-              ),
+                  ),
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: Gaps.page),
+                    sliver: SliverToBoxAdapter(
+                      child: _AdaptiveActions(
+                        minItemWidth: 330,
+                        children: [
+                          for (final tool in allTools.where((t) => t.category == cat))
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const Divider(),
+                                ToolTile(
+                                  icon: tool.icon,
+                                  title: tool.title,
+                                  subtitle: tool.subtitle,
+                                  tone: tool.tone,
+                                  onTap: () => context.push('/tool/${tool.id}'),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                const SliverToBoxAdapter(child: SizedBox(height: Gaps.xxl)),
+              ],
             ),
-          ],
-          const SliverToBoxAdapter(child: SizedBox(height: Gaps.xxl)),
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -270,16 +314,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         titleSpacing: 0,
         title: Padding(
           padding: const EdgeInsets.only(right: Gaps.l),
-          child: Hero(
-            tag: 'search',
-            child: Material(
-              type: MaterialType.transparency,
-              child: SearchBar(
-                autoFocus: true,
-                hintText: 'Search tools and files',
-                leading: const Icon(Icons.search_rounded),
-                onChanged: (v) => setState(() => _q = v),
-              ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: SearchBar(
+              autoFocus: true,
+              hintText: 'Search tools and files',
+              leading: const Icon(Icons.search_rounded),
+              onChanged: (v) => setState(() => _q = v),
             ),
           ),
         ),
@@ -302,7 +343,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               leading: ToneIcon(tool.icon, tone: tool.tone, size: 40),
               title: Text(tool.title),
               subtitle: Text(tool.subtitle),
-              onTap: () => context.pushReplacement('/tool/${tool.id}'),
+              onTap: () => context.push('/tool/${tool.id}'),
             ),
           if (files.isNotEmpty) ...[
             SectionHeader('Files (${files.length})'),
@@ -371,6 +412,7 @@ class _SearchEntry extends StatelessWidget {
     return Semantics(
       button: true,
       label: 'Search tools and files',
+      onTap: onTap,
       excludeSemantics: true,
       child: Material(
         color: s.surfaceContainerHigh,
@@ -378,17 +420,21 @@ class _SearchEntry extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(Radii.xl),
           onTap: onTap,
-          child: SizedBox(
-            height: 52,
-            child: Row(
-              children: [
-                const SizedBox(width: Gaps.l),
-                Icon(Icons.search_rounded, color: s.onSurface),
-                const SizedBox(width: Gaps.l),
-                Expanded(
-                  child: Text('Search tools and files', style: t.bodyLarge!.copyWith(color: s.onSurfaceVariant)),
-                ),
-              ],
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: Gaps.m),
+              child: Row(
+                children: [
+                  const SizedBox(width: Gaps.l),
+                  Icon(Icons.search_rounded, color: s.onSurface),
+                  const SizedBox(width: Gaps.l),
+                  Expanded(
+                    child: Text('Search tools and files', style: t.bodyLarge!.copyWith(color: s.onSurfaceVariant)),
+                  ),
+                  const SizedBox(width: Gaps.l),
+                ],
+              ),
             ),
           ),
         ),

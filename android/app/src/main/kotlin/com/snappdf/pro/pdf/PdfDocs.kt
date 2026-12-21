@@ -1,6 +1,8 @@
 package com.snappdf.pro.pdf
 
 import com.snappdf.pro.OpError
+import android.system.Os
+import android.system.ErrnoException
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -73,34 +75,60 @@ object PdfDocs {
     fun save(doc: PDDocument, outputPath: String, removeSecurity: Boolean = true) {
         val out = File(outputPath)
         out.parentFile?.mkdirs()
-        requireModifyPermission(doc)
+        if (removeSecurity) requireModifyPermission(doc)
         val tmp = File(out.parentFile, ".${out.name}.${System.nanoTime()}.part")
         try {
             if (removeSecurity && doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
             doc.save(tmp)
-            if (out.exists() && !out.delete()) throw IOException("Cannot replace ${out.name}")
-            if (!tmp.renameTo(out)) throw IOException("Cannot finalise ${out.name}")
+            replaceAtomically(tmp, out)
         } catch (e: OutOfMemoryError) {
             tmp.delete()
             throw OpError(OpError.OUT_OF_MEMORY, "Not enough memory to save this PDF.")
         } catch (e: IOException) {
-            tmp.delete()
             throw OpError(OpError.IO, "Could not save the PDF: ${e.message}", e)
+        } finally {
+            tmp.delete()
         }
     }
 
-    /**
-     * Encrypted PDFs opened without the owner password may forbid changes.
-     * Producing a modified copy then requires the owner password.
+    /** Replaces a sibling temporary file without deleting the old result first. */
+    internal fun replaceAtomically(tmp: File, out: File) {
+        try {
+            Os.rename(tmp.absolutePath, out.absolutePath)
+        } catch (e: ErrnoException) {
+            throw IOException("Cannot finalise ${out.name}", e)
+        }
+    }
+
+    /** All modified outputs in SnapPDF are unencrypted. Even if editing is
+     * permitted, an unencrypted copy must not remove a separate owner restriction.
      */
-    fun requireModifyPermission(doc: PDDocument) {
-        if (!doc.isEncrypted) return
+    fun mayModifyUnrestricted(doc: PDDocument): Boolean {
+        if (!doc.isEncrypted) return true
         val ap = doc.currentAccessPermission
-        if (!ap.isOwnerPermission && !ap.canModify()) {
+        return ap.isOwnerPermission || (ap.canModify() && ap.canExtractContent() &&
+            ap.canPrint() && ap.canPrintFaithful() && ap.canModifyAnnotations() &&
+            ap.canFillInForm() && ap.canAssembleDocument() && ap.canExtractForAccessibility())
+    }
+
+    fun requireModifyPermission(doc: PDDocument) {
+        if (!mayModifyUnrestricted(doc)) {
             throw OpError(
                 OpError.RESTRICTED,
-                "The owner of this PDF does not allow changes. Enter the owner password to continue.",
+                "This operation creates an unrestricted PDF copy. Enter the owner password to continue.",
             )
+        }
+    }
+
+    fun mayExtract(doc: PDDocument): Boolean = !doc.isEncrypted ||
+        doc.currentAccessPermission.isOwnerPermission || doc.currentAccessPermission.canExtractContent()
+
+    fun mayPrint(doc: PDDocument): Boolean = !doc.isEncrypted || doc.currentAccessPermission.isOwnerPermission ||
+        (doc.currentAccessPermission.canPrint() && doc.currentAccessPermission.canPrintFaithful())
+
+    fun requirePrintPermission(doc: PDDocument) {
+        if (!mayPrint(doc)) {
+            throw OpError(OpError.RESTRICTED, "The owner of this PDF does not allow full-quality printing.")
         }
     }
 

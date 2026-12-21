@@ -51,36 +51,54 @@ class AppSettings {
     'onboarded': onboarded,
   };
 
-  factory AppSettings.fromJson(Map<String, Object?> j) => AppSettings(
-    themeMode: ThemeMode.values.asNameMap()[j['themeMode']] ?? ThemeMode.system,
-    defaultJpegQuality: (j['defaultJpegQuality'] as int? ?? 88).clamp(10, 100),
-    authorName: j['authorName'] as String? ?? '',
-    ocrScript: j['ocrScript'] as String? ?? 'latin',
-    stripPdfMetadata: j['stripPdfMetadata'] as bool? ?? true,
-    onboarded: j['onboarded'] as bool? ?? false,
-  );
+  factory AppSettings.fromJson(Map<String, Object?> j) {
+    final quality = j['defaultJpegQuality'];
+    final author = j['authorName'];
+    final script = j['ocrScript'];
+    final strip = j['stripPdfMetadata'];
+    final onboarded = j['onboarded'];
+    return AppSettings(
+      themeMode: ThemeMode.values.asNameMap()[j['themeMode']] ?? ThemeMode.system,
+      defaultJpegQuality: quality is int ? quality.clamp(10, 100) : 88,
+      authorName: author is String ? author : '',
+      ocrScript: script == 'devanagari' ? 'devanagari' : 'latin',
+      stripPdfMetadata: strip is bool ? strip : true,
+      onboarded: onboarded is bool ? onboarded : false,
+    );
+  }
 }
 
 /// JSON file persistence with atomic replace.
 class JsonFileStore {
   JsonFileStore(this.file);
   final File file;
+  Future<void> _pending = Future<void>.value();
 
   Future<Map<String, Object?>?> read() async {
+    await _pending;
     try {
       if (!await file.exists()) return null;
-      return (jsonDecode(await file.readAsString()) as Map).cast<String, Object?>();
+      final decoded = jsonDecode(await file.readAsString());
+      return decoded is Map ? decoded.cast<String, Object?>() : null;
     } on FormatException {
       return null;
     } on FileSystemException {
       return null;
+    } on TypeError {
+      return null;
     }
   }
 
-  Future<void> write(Map<String, Object?> data) async {
-    await file.parent.create(recursive: true);
-    final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(jsonEncode(data), flush: true);
-    await tmp.rename(file.path);
+  Future<void> write(Map<String, Object?> data) {
+    // Snapshot now, so later changes cannot mutate an earlier queued write.
+    final encoded = jsonEncode(data);
+    final operation = _pending.then((_) async {
+      await file.parent.create(recursive: true);
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(encoded, flush: true);
+      await tmp.rename(file.path);
+    });
+    _pending = operation.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return operation;
   }
 }

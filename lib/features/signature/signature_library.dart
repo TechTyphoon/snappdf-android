@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
 
 import '../../core/files/workspace.dart';
 import '../../core/platform/native_api.dart';
@@ -22,7 +23,7 @@ class SignatureLibrary {
   Future<Uint8List?> read(String id) => _api.secureRead(id);
 
   Future<String> save(Uint8List png) async {
-    final id = '$_prefix${DateTime.now().millisecondsSinceEpoch}';
+    final id = '$_prefix${DateTime.now().millisecondsSinceEpoch}_${const Uuid().v4()}';
     await _api.secureWrite(id, png);
     return id;
   }

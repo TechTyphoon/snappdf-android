@@ -29,6 +29,7 @@ class RasterSession private constructor(
      * [maxPixels] total pixels. Background is white.
      */
     fun render(index: Int, dpi: Float, maxPixels: Long = 24_000_000L): Bitmap {
+        if (!dpi.isFinite() || dpi !in 10f..400f || maxPixels <= 0) throw OpError.badArgs("Invalid render resolution.")
         if (index !in 0 until pageCount) throw OpError.badArgs("Page ${index + 1} does not exist.")
         renderer.openPage(index).use { page ->
             var scale = dpi / 72f
@@ -65,18 +66,18 @@ class RasterSession private constructor(
             val file = File(path)
             if (!file.isFile) throw OpError(OpError.IO, "File not found: ${file.name}")
             var temp: File? = null
-            val source = PdfDocs.use(path, password) { doc ->
-                if (doc.isEncrypted) {
-                    tempDir.mkdirs()
-                    temp = File.createTempFile("render", ".pdf", tempDir)
-                    doc.isAllSecurityToBeRemoved = true
-                    doc.save(temp)
-                    temp!!
-                } else {
-                    file
-                }
-            }
             try {
+                val source = PdfDocs.use(path, password) { doc ->
+                    if (doc.isEncrypted) {
+                        tempDir.mkdirs()
+                        temp = File.createTempFile("render", ".pdf", tempDir)
+                        doc.isAllSecurityToBeRemoved = true
+                        doc.save(temp)
+                        temp!!
+                    } else {
+                        file
+                    }
+                }
                 val fd = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = try {
                     PdfRenderer(fd)
@@ -102,12 +103,15 @@ object PdfRaster {
             "webp" -> if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
             else -> Bitmap.CompressFormat.JPEG
         }
-        val tmp = File(output.parentFile, ".${output.name}.part")
-        FileOutputStream(tmp).use { out ->
-            if (!bitmap.compress(fmt, quality.coerceIn(1, 100), out)) throw OpError(OpError.IO, "Could not encode image.")
+        val tmp = File(output.parentFile, ".${output.name}.${System.nanoTime()}.part")
+        try {
+            FileOutputStream(tmp).use { out ->
+                if (!bitmap.compress(fmt, quality.coerceIn(1, 100), out)) throw OpError(OpError.IO, "Could not encode image.")
+            }
+            PdfDocs.replaceAtomically(tmp, output)
+        } finally {
+            tmp.delete()
         }
-        if (output.exists()) output.delete()
-        if (!tmp.renameTo(output)) throw OpError(OpError.IO, "Could not write ${output.name}.")
     }
 
     /** Exports pages as images named `<baseName>_<page>.<ext>`. */
@@ -115,6 +119,7 @@ object PdfRaster {
         path: String, password: String?, pages: List<Int>?, dpi: Float, format: String, quality: Int,
         outDir: String, baseName: String, tempDir: File, ctx: OpContext,
     ): List<String> {
+        PdfDocs.use(path, password) { PdfDocs.requireExtractPermission(it) }
         RasterSession.open(path, password, tempDir).use { session ->
             val indices = PdfDocs.pageIndices(pages, session.pageCount)
             val ext = if (format == "png") "png" else if (format == "webp") "webp" else "jpg"

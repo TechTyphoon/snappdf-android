@@ -88,6 +88,9 @@ class PdfInfo {
   PdfInfo({
     required this.pageCount,
     required this.encrypted,
+    this.canExtract = false,
+    this.canPrint = false,
+    this.canModifyUnrestricted = false,
     required this.pages,
     required this.fileSize,
     required this.hasForm,
@@ -98,6 +101,9 @@ class PdfInfo {
 
   final int pageCount;
   final bool encrypted;
+  final bool canExtract;
+  final bool canPrint;
+  final bool canModifyUnrestricted;
   final List<PdfPageSize> pages;
   final int fileSize;
   final bool hasForm;
@@ -111,6 +117,9 @@ class PdfInfo {
     return PdfInfo(
       pageCount: m['pageCount'] as int,
       encrypted: m['encrypted'] as bool? ?? false,
+      canExtract: m['canExtract'] as bool? ?? !(m['encrypted'] as bool? ?? false),
+      canPrint: m['canPrint'] as bool? ?? !(m['encrypted'] as bool? ?? false),
+      canModifyUnrestricted: m['canModifyUnrestricted'] as bool? ?? !(m['encrypted'] as bool? ?? false),
       pages: [
         for (final p in (m['pages'] as List? ?? const []))
           PdfPageSize(
@@ -302,9 +311,29 @@ class NativeApi {
     return [for (final p in r ?? const []) '$p'];
   }
 
-  Future<List<PickedFile>> takeIncoming() async {
+  /// Each incoming URI is either imported or reported with a stable error
+  /// code. Partial failures must never hide successfully imported files.
+  Future<({List<PickedFile> files, List<String> errors})> takeIncoming() async {
     final r = await call<List>('app.takeIncoming');
-    return [for (final m in r ?? const []) PickedFile.fromMap(m as Map)];
+    final files = <PickedFile>[];
+    final errors = <String>[];
+    for (final value in r ?? const []) {
+      if (value is! Map) {
+        errors.add(NativeError.io);
+        continue;
+      }
+      final code = value['error'];
+      if (code is String) {
+        errors.add(code);
+        continue;
+      }
+      try {
+        files.add(PickedFile.fromMap(value));
+      } catch (_) {
+        errors.add(NativeError.io);
+      }
+    }
+    return (files: files, errors: errors);
   }
 
   Future<void> cleanTemp({Duration maxAge = Duration.zero}) =>

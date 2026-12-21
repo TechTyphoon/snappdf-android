@@ -15,6 +15,8 @@ class Workspace {
   final Directory cache;
 
   static const _uuid = Uuid();
+  final DateTime _sessionStarted = DateTime.now();
+  final Set<String> _sessionDirs = {};
 
   Directory get libraryDir => Directory(p.join(root.path, 'library'));
   Directory get trashDir => Directory(p.join(root.path, 'trash'));
@@ -30,6 +32,7 @@ class Workspace {
   /// A fresh private directory for one operation's intermediate files.
   Future<Directory> newWorkDir() async {
     final d = Directory(p.join(workDir.path, _uuid.v4()));
+    _sessionDirs.add(d.path);
     await d.create(recursive: true);
     return d;
   }
@@ -41,10 +44,14 @@ class Workspace {
   Future<void> cleanWork({Duration maxAge = const Duration(hours: 12)}) async {
     if (!await workDir.exists()) return;
     final now = DateTime.now();
-    await for (final e in workDir.list()) {
+    await for (final e in workDir.list(followLinks: false)) {
       try {
         final stat = await e.stat();
-        if (now.difference(stat.modified) > maxAge) {
+        // Tool screens can retain intermediate inputs on the navigation
+        // stack. Never remove work from the current app session.
+        if (!_sessionDirs.contains(e.path) &&
+            stat.modified.isBefore(_sessionStarted) &&
+            now.difference(stat.modified) > maxAge) {
           await e.delete(recursive: true);
         }
       } on FileSystemException {

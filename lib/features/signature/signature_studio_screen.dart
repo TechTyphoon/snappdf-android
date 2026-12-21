@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -39,23 +40,55 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
   bool _limit = false;
   final _kb = TextEditingController(text: '20');
   bool _busy = false;
+  bool _needsApply = false;
 
   @override
   void initState() {
     super.initState();
     final img = widget.initial.where((f) => f.kind == FileKind.image).firstOrNull;
-    if (img != null) WidgetsBinding.instance.addPostFrameCallback((_) => _import(img));
+    if (img != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _import(img);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _w.dispose();
+    _h.dispose();
+    _kb.dispose();
+    super.dispose();
   }
 
   Future<void> _import(InputFile f) async {
-    final bytes = await File(f.path).readAsBytes();
-    _source = bytes;
-    await _reclean();
+    if (_busy || !mounted) return;
+    setState(() {
+      _busy = true;
+      _png = null;
+      _source = null;
+      _needsApply = false;
+    });
+    try {
+      final bytes = await File(f.path).readAsBytes();
+      if (!mounted) return;
+      _source = bytes;
+    } catch (e) {
+      if (mounted) showMessage(context, 'Could not read this image: $e');
+      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (mounted) await _reclean();
   }
 
   Future<void> _reclean() async {
-    if (_source == null) return;
-    setState(() => _busy = true);
+    if (_source == null || _busy || !mounted) return;
+    setState(() {
+      _busy = true;
+      _png = null;
+      _needsApply = false;
+    });
     try {
       final png = await cleanSignature(
         _source!,
@@ -72,21 +105,30 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
   Future<void> _draw() async {
     final png = await Navigator.of(context)
         .push<Uint8List>(MaterialPageRoute(builder: (_) => const DrawSignaturePage()));
-    if (png != null) {
+    if (png != null && mounted) {
       setState(() {
         _png = png;
         _source = null;
+        _needsApply = false;
       });
     }
   }
 
   Future<void> _setInk(int c) async {
+    if (_busy) return;
     setState(() => _ink = c);
     if (_source != null) {
       await _reclean();
     } else if (_png != null) {
-      final out = await recolorSignature(_png!, c);
-      if (mounted) setState(() => _png = out);
+      setState(() => _busy = true);
+      try {
+        final out = await recolorSignature(_png!, c);
+        if (mounted) setState(() => _png = out);
+      } catch (e) {
+        if (mounted) showMessage(context, 'Could not change ink colour: $e');
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
     }
   }
 
@@ -103,6 +145,8 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
       actionLabel: 'Export signature',
       actionIcon: Icons.ios_share_rounded,
       canRun: () {
+        if (_busy) return 'Wait for image processing to finish';
+        if (_needsApply) return 'Apply the background removal changes first';
         if (_png == null) return 'Draw or import a signature';
         if (_exact && (int.tryParse(_w.text) ?? 0) <= 0) return 'Enter the width';
         if (_exact && (int.tryParse(_h.text) ?? 0) <= 0) return 'Enter the height';
@@ -128,11 +172,13 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
                       itemBuilder: (context, i) => SavedSignatureTile(
                         id: ids[i],
                         onTap: () async {
+                          if (_busy) return;
                           final bytes = await ref.read(signatureLibraryProvider).read(ids[i]);
                           if (bytes != null && mounted) {
                             setState(() {
                               _png = bytes;
                               _source = null;
+                              _needsApply = false;
                             });
                           }
                         },
@@ -170,7 +216,7 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
             children: [
               Expanded(
                 child: FilledButton.tonalIcon(
-                  onPressed: _draw,
+                  onPressed: _busy ? null : _draw,
                   icon: const Icon(Icons.draw_outlined),
                   label: const Text('Draw'),
                 ),
@@ -178,10 +224,12 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
               const SizedBox(width: Gaps.m),
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () async {
-                    final picked = await pickInputs(context, ref, accept: Accept.image);
-                    if (picked.isNotEmpty) await _import(picked.first);
-                  },
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          final picked = await pickInputs(context, ref, accept: Accept.image);
+                          if (picked.isNotEmpty) await _import(picked.first);
+                        },
                   icon: const Icon(Icons.photo_outlined),
                   label: const Text('Import photo'),
                 ),
@@ -205,20 +253,29 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
                   )
                 : Image.memory(_png!, fit: BoxFit.contain),
           ),
-          if (_png != null) ...[
+          if (_png != null || _source != null) ...[
             const SizedBox(height: Gaps.s),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: () async {
-                  await ref.read(signatureLibraryProvider).save(_png!);
-                  ref.invalidate(signatureListProvider);
-                  if (context.mounted) showMessage(context, 'Saved to My signatures (encrypted on this device)');
-                },
-                icon: const Icon(Icons.bookmark_add_outlined),
-                label: const Text('Save to My signatures'),
+            if (_png != null)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _busy || _needsApply
+                      ? null
+                      : () async {
+                          try {
+                            await ref.read(signatureLibraryProvider).save(_png!);
+                            if (context.mounted) {
+                              ref.invalidate(signatureListProvider);
+                              showMessage(context, 'Saved to My signatures (encrypted on this device)');
+                            }
+                          } catch (e) {
+                            if (context.mounted) showMessage(context, 'Could not save this signature: $e');
+                          }
+                        },
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  label: const Text('Save to My signatures'),
+                ),
               ),
-            ),
             const SizedBox(height: Gaps.l),
             OptionGroup(
               title: 'Ink colour',
@@ -234,10 +291,10 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
                           label: '${e.value} ink',
                           child: InkWell(
                             customBorder: const CircleBorder(),
-                            onTap: () => _setInk(e.key),
+                            onTap: _busy ? null : () => _setInk(e.key),
                             child: Container(
-                              width: 40,
-                              height: 40,
+                              width: 48,
+                              height: 48,
                               decoration: BoxDecoration(
                                 color: Color(e.key),
                                 shape: BoxShape.circle,
@@ -256,10 +313,12 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     value: _recolor,
-                    onChanged: (v) {
-                      setState(() => _recolor = v);
-                      _reclean();
-                    },
+                    onChanged: _busy
+                        ? null
+                        : (v) {
+                            setState(() => _recolor = v);
+                            _reclean();
+                          },
                     title: const Text('Replace ink colour'),
                   ),
               ],
@@ -271,12 +330,19 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
                 min: 60,
                 max: 230,
                 format: (v) => v.round().toString(),
-                onChanged: (v) => setState(() => _threshold = v),
+                onChanged: (v) {
+                  if (!_busy) {
+                    setState(() {
+                      _threshold = v;
+                      _needsApply = true;
+                    });
+                  }
+                },
               ),
             if (_source != null)
               Align(
                 alignment: Alignment.centerRight,
-                child: TextButton(onPressed: _reclean, child: const Text('Apply')),
+                child: TextButton(onPressed: _busy ? null : _reclean, child: const Text('Apply')),
               ),
             OptionGroup(
               title: 'Export',
@@ -348,16 +414,22 @@ class _SignatureStudioScreenState extends ConsumerState<SignatureStudioScreen> {
             background: 0xFFFFFFFF,
           ),
         );
+        final actual = await Isolate.run(() => probeImage(r.bytes));
         final name = 'Signature_${r.width}x${r.height}.${format.extension}';
         final out = await ws.newWorkFile(name);
         await File(out).writeAsBytes(r.bytes, flush: true);
         return ToolResult(
-          headline: 'Signature exported',
+          headline:
+              (_exact && (actual.width != w || actual.height != h)) ||
+                  (_limit && !r.targetMet) ||
+                  (_transparent && !actual.hasAlpha)
+              ? 'Signature exported; some requirements were not met'
+              : 'Signature exported',
           outputs: [OutputFile(out, name)],
           checks: [
             if (_exact) Check('Exactly $w × $h px (got ${r.width} × ${r.height})', r.width == w && r.height == h),
             if (_limit) Check('At most ${_kb.text} KB (got ${formatBytes(r.bytes.length)})', r.targetMet),
-            if (_transparent) const Check('Transparent background', true),
+            if (_transparent) Check('Transparent background', actual.hasAlpha),
           ],
           notes: r.notes,
         );

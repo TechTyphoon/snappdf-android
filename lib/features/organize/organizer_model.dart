@@ -23,6 +23,30 @@ class OrgPage {
 
   bool get isBlank => blankWidth != null;
 
+  /// Rotation is clockwise in display space. The native engine crops after
+  /// rotation, so remap existing margins to keep the same physical crop.
+  OrgPage rotated(int delta) {
+    if (delta % 90 != 0) throw ArgumentError('Rotation must be a multiple of 90.');
+    var margins = crop;
+    final turns = ((delta ~/ 90) % 4 + 4) % 4;
+    for (var i = 0; margins != null && i < turns; i++) {
+      margins = [margins[3], margins[0], margins[1], margins[2]];
+    }
+    return copyWith(
+      rotate: ((rotate + delta) % 360 + 360) % 360,
+      crop: margins == null ? null : List<double>.unmodifiable(margins),
+    );
+  }
+
+  /// Visible dimensions, including added rotation and non-destructive crop.
+  (double, double) visibleSize(double width, double height) {
+    final swap = (rotate ~/ 90).isOdd;
+    final w = swap ? height : width;
+    final h = swap ? width : height;
+    final m = crop;
+    return m == null ? (w, h) : (w * (1 - m[0] - m[2]), h * (1 - m[1] - m[3]));
+  }
+
   OrgPage copyWith({int? id, int? rotate, List<double>? crop, bool clearCrop = false}) => OrgPage(
     id: id ?? this.id,
     source: source,
@@ -87,19 +111,20 @@ class OrganizerModel {
   }
 
   void rotate(Set<int> ids, int delta) {
-    _commit([
-      for (final p in _pages) ids.contains(p.id) ? p.copyWith(rotate: ((p.rotate + delta) % 360 + 360) % 360) : p,
-    ]);
+    if (delta % 360 == 0 || !_pages.any((p) => ids.contains(p.id))) return;
+    _commit([for (final p in _pages) ids.contains(p.id) ? p.rotated(delta) : p]);
   }
 
   void delete(Set<int> ids) {
     final next = _pages.where((p) => !ids.contains(p.id)).toList();
+    if (next.length == _pages.length) return;
     if (next.isEmpty) throw StateError('A PDF needs at least one page.');
     _commit(next);
   }
 
   /// Inserts a copy of each selected page right after it.
   void duplicate(Set<int> ids) {
+    if (!_pages.any((p) => ids.contains(p.id))) return;
     final next = <OrgPage>[];
     for (final p in _pages) {
       next.add(p);
@@ -130,9 +155,20 @@ class OrganizerModel {
   }
 
   void setCrop(Set<int> ids, List<double>? crop) {
+    if (!_pages.any((p) => ids.contains(p.id) && !p.isBlank)) return;
+    if (crop != null &&
+        (crop.length != 4 ||
+            crop.any((v) => !v.isFinite || v < 0 || v >= 0.9) ||
+            crop[0] + crop[2] >= 0.95 ||
+            crop[1] + crop[3] >= 0.95)) {
+      throw ArgumentError('Crop margins are too large.');
+    }
+    final immutable = crop == null ? null : List<double>.unmodifiable(crop);
     _commit([
       for (final p in _pages)
-        ids.contains(p.id) && !p.isBlank ? (crop == null ? p.copyWith(clearCrop: true) : p.copyWith(crop: crop)) : p,
+        ids.contains(p.id) && !p.isBlank
+            ? (crop == null ? p.copyWith(clearCrop: true) : p.copyWith(crop: immutable))
+            : p,
     ]);
   }
 

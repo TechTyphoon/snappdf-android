@@ -54,6 +54,7 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
       info = await probePdf(context, ref.read(nativeApiProvider), f);
       if (info == null) return;
     }
+    if (!mounted) return;
     setState(() {
       _input = f;
       _info = info;
@@ -64,8 +65,8 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
     inputKind: _input?.kind ?? FileKind.other,
     target: _target,
     maxBytes: _useSize ? SizeLimitField.bytes(_size.text, _sizeMb) : null,
-    width: _useDims ? int.tryParse(_w.text) : null,
-    height: _useDims ? int.tryParse(_h.text) : null,
+    width: _useDims ? int.tryParse(_w.text.trim()) : null,
+    height: _useDims ? int.tryParse(_h.text.trim()) : null,
     exactSize: _useDims && _exact,
     pages: _input?.kind == FileKind.pdf ? _pages.text : '',
     pageCount: _info?.pageCount,
@@ -86,7 +87,12 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
       canRun: () {
         if (_input == null) return 'Choose a file';
         if (_useSize && req.maxBytes == null) return 'Enter the maximum size';
-        if (_useDims && req.width == null && req.height == null) return 'Enter a width or height';
+        if (_useDims && req.outputIsImage) {
+          if (_w.text.trim().isNotEmpty && req.width == null || _h.text.trim().isNotEmpty && req.height == null) {
+            return 'Enter valid whole-number dimensions';
+          }
+          if (req.width == null && req.height == null) return 'Enter a width or height';
+        }
         return errors.isEmpty ? null : errors.first;
       },
       body: Column(
@@ -112,7 +118,10 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
                     ChoiceChip(
                       label: Text(f.label),
                       selected: _target == f,
-                      onSelected: (_) => setState(() => _target = f),
+                      onSelected: (_) => setState(() {
+                        _target = f;
+                        if (!_request.outputIsImage) _useDims = false;
+                      }),
                     ),
                 ],
               ),
@@ -256,7 +265,14 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
       outputs.add(OutputFile(out, outName));
       final label = outputs.length > 1 || fromPdf ? '$outName: ' : '';
       final probe = probeImage(r.bytes);
-      checks.add(Check('${label}valid ${r.format.label} image', probe.width > 0));
+      final expectedFormat = imageFormat() ?? (fromPdf ? ImgFormat.jpeg : ImgFormat.sniff(bytes));
+      checks.add(Check('${label}valid ${r.format.label} image', probe.width > 0 && probe.format == r.format));
+      if (expectedFormat != null) {
+        checks.add(Check('${label}required ${expectedFormat.label} format', probe.format == expectedFormat));
+      } else if (req.target == FixTarget.same) {
+        checks.add(Check('${label}original format cannot be exported', false));
+        notes.add('The original image format is not supported for export. Saved a ${r.format.label} copy instead.');
+      }
       if (req.exactSize) {
         checks.add(
           Check(
@@ -285,7 +301,7 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
       notes.addAll(r.notes.map((n) => '$label$n'));
     }
 
-    Future<void> pdfSizeStep(String path, String name, String? password) async {
+    Future<void> pdfSizeStep(String path, String name, String? password, int expectedPages) async {
       var best = path;
       var bestSize = await File(path).length();
       if (req.maxBytes != null && bestSize > req.maxBytes!) {
@@ -296,7 +312,14 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
           final r = await withOwnerPassword(
             this,
             f,
-            () => api.compress(path, password, out, maxDpi: dpi, jpegQuality: q, jobId: job.id),
+            () => api.compress(
+              path,
+              path == f.path ? f.password : password,
+              out,
+              maxDpi: dpi,
+              jpegQuality: q,
+              jobId: job.id,
+            ),
           );
           if (r.outputBytes < bestSize) {
             best = out;
@@ -304,16 +327,27 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
           }
           if (r.outputBytes <= req.maxBytes! || r.imagesRecompressed == 0) break;
         }
-      } else if (password != null) {
-        // Produce an unprotected copy so the output is self-contained.
-        final out = await ws.newWorkFile('$name.pdf');
-        await api.unlock(path, password, out);
-        best = out;
-        bestSize = await File(out).length();
       }
       final outName = '$name.pdf';
+      final untouchedProtected = best == f.path && (_info?.encrypted ?? false);
+      // Do not silently unlock a file when it already meets the request.
+      if (best == f.path) {
+        final copy = await ws.newWorkFile(outName);
+        await File(best).copy(copy);
+        best = copy;
+      }
       outputs.add(OutputFile(best, outName));
-      checks.addAll(await verifyPdf(api, best));
+      checks.addAll(
+        await verifyPdf(api, best, expectedPages: expectedPages, password: untouchedProtected ? f.password : null),
+      );
+      if (_info?.encrypted ?? false) {
+        notes.add(
+          untouchedProtected
+              ? 'The unchanged copy retains its password protection.'
+              : 'The modified result is not password protected. Protect it again before sharing.',
+        );
+      }
+      bestSize = await File(best).length();
       if (req.maxBytes != null) {
         final ok = bestSize <= req.maxBytes!;
         checks.add(Check('At most ${formatBytes(req.maxBytes!)} (got ${formatBytes(bestSize)})', ok));
@@ -355,7 +389,7 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
         );
       }
       if (req.outputIsPdf) {
-        await pdfSizeStep(src, '${base}_fixed', password);
+        await pdfSizeStep(src, '${base}_fixed', password, selected?.length ?? _info!.pageCount);
       } else {
         // PDF -> image(s): render at a resolution suited to the requested size.
         final pageSize = (await api.pdfInfo(src, password: password)).pages.first;
@@ -371,7 +405,7 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
           f,
           () => api.pdfToImages(
             src,
-            password,
+            src == f.path ? f.password : password,
             dpi: dpi,
             format: 'png',
             outDir: dir.path,
@@ -379,6 +413,7 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
             jobId: job.id,
           ),
         );
+        checks.add(Check('Exported every requested page', images.length == (selected?.length ?? _info!.pageCount)));
         for (final (i, img) in images.indexed) {
           job.throwIfCancelled();
           job.report(i, images.length, 'Optimising page ${i + 1}');
@@ -389,7 +424,7 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
       if (req.outputIsPdf) {
         // Optimise the image first so the PDF can meet a size limit.
         var imagePath = f.path;
-        if (req.maxBytes != null) {
+        if (req.maxBytes != null && req.maxBytes! > 4096) {
           final bytes = await File(f.path).readAsBytes();
           final r = await processImage(
             bytes,
@@ -401,13 +436,13 @@ class _SmartFixScreenState extends ConsumerState<SmartFixScreen> {
         }
         final out = await ws.newWorkFile('${base}_fixed.pdf');
         await api.imagesToPdf([imagePath], out, quality: 'original', jobId: job.id);
-        await pdfSizeStep(out, '${base}_fixed', null);
+        await pdfSizeStep(out, '${base}_fixed', null, 1);
       } else {
         await imageStep(f.path, '${base}_fixed');
       }
     }
 
-    final allMet = checks.every((c) => c.passed);
+    final allMet = outputs.isNotEmpty && checks.isNotEmpty && checks.every((c) => c.passed);
     return ToolResult(
       headline: allMet ? 'Done — every requirement is met' : 'Done, but some requirements could not be met',
       outputs: outputs,

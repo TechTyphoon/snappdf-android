@@ -7,6 +7,7 @@ import '../../app/theme.dart';
 import '../../core/design/widgets.dart';
 import '../../core/files/file_kind.dart';
 import '../../core/providers.dart';
+import '../../core/platform/native_api.dart';
 import '../../core/tooling/inputs.dart';
 import '../../core/tooling/tool_scaffold.dart';
 import '../../core/util/page_ranges.dart';
@@ -66,8 +67,23 @@ class _MergePdfScreenState extends ConsumerState<MergePdfScreen> with PdfInputs 
         final ws = ref.read(workspaceProvider);
         final name = sanitizeFileName(_name.text.trim().isEmpty ? 'Merged' : _name.text.trim());
         final out = await ws.newWorkFile(name.toLowerCase().endsWith('.pdf') ? name : '$name.pdf');
+        for (final f in inputs) {
+          job.throwIfCancelled();
+          // A merge can fail on any input. Resolve the restriction for the
+          // specific file, not whichever document was selected first.
+          await withOwnerPassword(this, f, () async {
+            final info = await api.pdfInfo(f.path, password: f.password);
+            if (!info.canModifyUnrestricted) {
+              throw NativeError(NativeError.restricted, 'The owner password is needed for ${f.name}.');
+            }
+            infos[f.path] = info;
+          });
+        }
         await api.merge([for (final f in inputs) (path: f.path, password: f.password)], out, jobId: job.id);
         final checks = await verifyPdf(api, out, expectedPages: _totalPages);
+        if (checks.any((c) => !c.passed)) {
+          throw StateError('The merged document could not be verified. No file was saved.');
+        }
         return ToolResult(
           headline: 'Merged ${inputs.length} PDFs',
           outputs: [OutputFile(out, name.toLowerCase().endsWith('.pdf') ? name : '$name.pdf')],
@@ -237,9 +253,12 @@ class _SplitPdfScreenState extends ConsumerState<SplitPdfScreen> with PdfInputs 
               jobId: job.id,
             ),
           );
-          outputs.add(OutputFile(out, name));
           final c = await verifyPdf(api, out, expectedPages: g.length);
-          if (c.any((x) => !x.passed) || i == 0) checks.addAll(c);
+          if (c.any((x) => !x.passed)) {
+            throw StateError('A split document could not be verified. No files were saved.');
+          }
+          outputs.add(OutputFile(out, name));
+          checks.addAll(c.map((x) => Check('$name: ${x.label}', x.passed)));
         }
         return ToolResult(
           headline: outputs.length == 1
@@ -280,8 +299,10 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
 
   int? get _targetBytes {
     final v = double.tryParse(_target.text.replaceAll(',', '.'));
-    if (v == null || v <= 0) return null;
-    return (v * (_targetInMb ? 1024 * 1024 : 1024)).round();
+    if (v == null || !v.isFinite || v <= 0) return null;
+    final bytes = v * (_targetInMb ? 1024 * 1024 : 1024);
+    if (!bytes.isFinite || bytes < 1 || bytes > 512 * 1024 * 1024) return null;
+    return bytes.round();
   }
 
   (int, double) _settings(CompressPreset p) => switch (p) {
@@ -393,6 +414,7 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
         final notes = <String>[...securityNotes()];
         var before = 0;
         var after = 0;
+        var allTargetsMet = true;
         String? previewIn;
         String? previewInPw;
         for (var i = 0; i < inputs.length; i++) {
@@ -420,7 +442,7 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
               ),
             );
             bestSize = r.outputBytes;
-            if (r.outputBytes >= r.inputBytes && f.password == null) {
+            if (r.outputBytes >= r.inputBytes && !(infoOf(f)?.encrypted ?? true) && !strip && !_grayscale) {
               // Never hand back a bigger file: keep an exact copy of the original.
               await File(f.path).copy(best);
               bestSize = r.inputBytes;
@@ -436,7 +458,17 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
             best = '';
             bestSize = 1 << 62;
             var met = false;
+            // If the unchanged input already fits and no content-changing
+            // options were requested, do not introduce needless quality loss.
+            if (!(infoOf(f)?.encrypted ?? true) && !strip && !_grayscale && f.size <= target) {
+              best = await ws.newWorkFile(name);
+              await File(f.path).copy(best);
+              bestSize = await File(best).length();
+              met = bestSize <= target;
+              notes.add('${f.name} already fits the target; the original content is unchanged.');
+            }
             for (final (dpi, q) in _ladder) {
+              if (met) break;
               job.throwIfCancelled();
               final out = await ws.newWorkFile(name);
               job.message.value = 'Trying $dpi dpi…';
@@ -467,8 +499,15 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
                 }
                 break;
               }
-              if (r.imagesRecompressed == 0) break; // nothing left to shrink
             }
+            if (!(infoOf(f)?.encrypted ?? true) && !strip && !_grayscale && bestSize > f.size) {
+              best = await ws.newWorkFile(name);
+              await File(f.path).copy(best);
+              bestSize = await File(best).length();
+              met = bestSize <= target;
+              notes.add('${f.name} could not be made smaller, so the original content is unchanged.');
+            }
+            allTargetsMet &= met;
             checks.add(
               Check(
                 '${f.name}: ${met ? 'fits' : 'does not fit'} ${formatBytes(target)} (${formatBytes(bestSize)})',
@@ -477,16 +516,18 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
             );
             if (!met) {
               notes.add(
-                '${f.name}: the smallest achievable size is ${formatBytes(bestSize)}. Most of this file '
-                'is text, fonts or vector graphics, which cannot be reduced without losing quality. '
-                'Splitting the document or removing pages would reduce it further.',
+                '${f.name}: the smallest result tested is ${formatBytes(bestSize)}. Some PDFs have little '
+                'compressible content or need to preserve transparency. Try splitting the document.',
               );
             }
           }
           before += f.size;
           after += bestSize;
-          outputs.add(OutputFile(best, name));
           final c = await verifyPdf(api, best, expectedPages: infoOf(f)?.pageCount);
+          if (c.any((x) => !x.passed)) {
+            throw StateError('The compressed document could not be verified. No files were saved.');
+          }
+          outputs.add(OutputFile(best, name));
           checks.addAll(c.map((x) => Check(inputs.length > 1 ? '${f.name}: ${x.label}' : x.label, x.passed)));
           if (i == 0) {
             previewIn = f.path;
@@ -494,7 +535,11 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
           }
         }
         return ToolResult(
-          headline: after < before ? 'Reduced by ${formatBytes(before - after)}' : 'Compression finished',
+          headline: !allTargetsMet
+              ? 'Maximum size not reached'
+              : after < before
+              ? 'Reduced by ${formatBytes(before - after)}'
+              : 'Compression finished',
           outputs: outputs,
           checks: checks,
           notes: notes,
@@ -504,7 +549,7 @@ class _CompressPdfScreenState extends ConsumerState<CompressPdfScreen> with PdfI
               SizeComparison(
                 before: before,
                 after: after,
-                target: _preset == CompressPreset.target ? _targetBytes : null,
+                target: _preset == CompressPreset.target && inputs.length == 1 ? _targetBytes : null,
               ),
               if (previewIn != null) ...[
                 const SizedBox(height: Gaps.xl),

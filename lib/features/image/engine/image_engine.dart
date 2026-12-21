@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import 'image_format.dart';
+import 'image_metadata.dart';
 
 /// Largest image (in pixels) the engine will decode, ~ 200 MB of RGBA.
 const int kMaxImagePixels = 50 * 1000 * 1000;
@@ -243,6 +244,9 @@ Future<ImageResult> processImage(Uint8List input, ImageSpec spec) => Isolate.run
 
 ImageResult processImageSync(Uint8List input, ImageSpec spec) {
   final notes = <String>[];
+  if (spec.targetBytes != null && spec.targetBytes! <= 0) {
+    throw ImageEngineException('The maximum file size must be positive.');
+  }
   var image = decodeUpright(input);
   final inputFormat = ImgFormat.sniff(input);
   final format = spec.format ?? inputFormat ?? ImgFormat.jpeg;
@@ -287,26 +291,35 @@ ImageResult processImageSync(Uint8List input, ImageSpec spec) {
   return encodeWithTarget(image, format, spec, notes);
 }
 
+void _checkOutputSize(int w, int h) {
+  if (w < 1 || h < 1 || w > kMaxImagePixels ~/ h) {
+    throw ImageEngineException('The requested size is too large or invalid.');
+  }
+}
+
 img.Image applyResize(img.Image image, ResizeSpec r, List<String> notes) {
   int? w = r.width;
   int? h = r.height;
   if (w == null && h == null) {
     if (r.percent == null) return image;
     final f = r.percent! / 100.0;
+    if (!f.isFinite || f <= 0 || image.width * f > kMaxImagePixels || image.height * f > kMaxImagePixels) {
+      throw ImageEngineException('The requested scale is too large or invalid.');
+    }
     w = math.max(1, (image.width * f).round());
     h = math.max(1, (image.height * f).round());
+    _checkOutputSize(w, h);
     return img.copyResize(image, width: w, height: h, interpolation: img.Interpolation.cubic);
   }
   if (w != null && w <= 0 || h != null && h <= 0) {
     throw ImageEngineException('Width and height must be positive.');
   }
-  if (w != null && h != null && w * h > kMaxImagePixels) {
-    throw ImageEngineException('The requested size is too large.');
-  }
+  if (w != null && h != null) _checkOutputSize(w, h);
   switch (r.mode) {
     case ResizeMode.stretch:
-      w ??= (image.width * h! / image.height).round();
-      h ??= (image.height * w / image.width).round();
+      w ??= math.max(1, (image.width * h! / image.height).round());
+      h ??= math.max(1, (image.height * w / image.width).round());
+      _checkOutputSize(w, h);
       if (!r.allowUpscale && (w > image.width || h > image.height)) {
         notes.add('The image was enlarged; it may look soft.');
       }
@@ -331,11 +344,18 @@ img.Image applyResize(img.Image image, ResizeSpec r, List<String> notes) {
           notes,
         );
       }
-      final scale = math.max(w / image.width, h / image.height);
-      final sw = math.max(w, (image.width * scale).round());
-      final sh = math.max(h, (image.height * scale).round());
-      final scaled = img.copyResize(image, width: sw, height: sh, interpolation: img.Interpolation.cubic);
-      return img.copyCrop(scaled, x: (sw - w) ~/ 2, y: (sh - h) ~/ 2, width: w, height: h);
+      // Crop in source pixels first. Scaling the whole source to fill a very
+      // different aspect ratio can otherwise allocate billions of pixels.
+      final cropW = math.max(1, math.min(image.width, (image.height * w / h).round()));
+      final cropH = math.max(1, math.min(image.height, (image.width * h / w).round()));
+      final cropped = img.copyCrop(
+        image,
+        x: (image.width - cropW) ~/ 2,
+        y: (image.height - cropH) ~/ 2,
+        width: cropW,
+        height: cropH,
+      );
+      return img.copyResize(cropped, width: w, height: h, interpolation: img.Interpolation.cubic);
     case ResizeMode.fit:
       final scale = math.min(
         w != null ? w / image.width : double.infinity,
@@ -347,12 +367,13 @@ img.Image applyResize(img.Image image, ResizeSpec r, List<String> notes) {
         }
         return image;
       }
-      return img.copyResize(
-        image,
-        width: math.max(1, (image.width * scale).round()),
-        height: math.max(1, (image.height * scale).round()),
-        interpolation: img.Interpolation.cubic,
-      );
+      if (!scale.isFinite || image.width * scale > kMaxImagePixels || image.height * scale > kMaxImagePixels) {
+        throw ImageEngineException('The requested size is too large.');
+      }
+      final fitW = math.max(1, (image.width * scale).round());
+      final fitH = math.max(1, (image.height * scale).round());
+      _checkOutputSize(fitW, fitH);
+      return img.copyResize(image, width: fitW, height: fitH, interpolation: img.Interpolation.cubic);
   }
 }
 
@@ -448,15 +469,17 @@ Uint8List encodeImage(img.Image image, ImgFormat format, int quality) {
   switch (format) {
     case ImgFormat.jpeg:
       final opaque = image.hasAlpha ? flattenAlpha(image, 0xFFFFFFFF) : image;
-      return img.encodeJpg(
-        opaque,
-        quality: quality.clamp(1, 100),
-        chroma: quality >= 90 ? img.JpegChroma.yuv444 : img.JpegChroma.yuv420,
+      return stripMetadataLossless(
+        img.encodeJpg(
+          opaque,
+          quality: quality.clamp(1, 100),
+          chroma: quality >= 90 ? img.JpegChroma.yuv444 : img.JpegChroma.yuv420,
+        ),
       );
     case ImgFormat.png:
-      return img.encodePng(image, level: 9);
+      return stripMetadataLossless(img.encodePng(image, level: 9));
     case ImgFormat.webp:
-      return img.encodeWebP(image, lossless: false, quality: quality.clamp(1, 100));
+      return stripMetadataLossless(img.encodeWebP(image, lossless: false, quality: quality.clamp(1, 100)));
   }
 }
 
@@ -522,12 +545,16 @@ ImageResult encodeWithTarget(img.Image image, ImgFormat format, ImageSpec spec, 
     }
   } else {
     // PNG is lossless: try a 256-colour palette, then smaller dimensions.
-    final quantized = img.quantize(image, numberOfColors: 256);
-    final q = _Candidate(img.encodePng(quantized, level: 9), quantized, null);
-    if (q.bytes.length < best.bytes.length) best = q;
-    if (q.bytes.length <= target) {
-      notes.add('Reduced to 256 colours to meet the size limit.');
-      return _result(q, format, true, notes);
+    // Palette quantization cannot reliably retain per-pixel alpha. Do not
+    // silently replace a transparent signature or image with an opaque one.
+    if (!image.hasAlpha) {
+      final quantized = img.quantize(image, numberOfColors: 256);
+      final q = _Candidate(encodeImage(quantized, format, spec.quality), quantized, null);
+      if (q.bytes.length < best.bytes.length) best = q;
+      if (q.bytes.length <= target) {
+        notes.add('Reduced to 256 colours to meet the size limit.');
+        return _result(q, format, true, notes);
+      }
     }
     if (canScale) {
       var cur = image;
@@ -537,7 +564,7 @@ ImageResult encodeWithTarget(img.Image image, ImgFormat format, ImageSpec spec, 
         final nh = (cur.height * factor).round();
         if (nw < 16 || nh < 16) break;
         cur = img.copyResize(cur, width: nw, height: nh, interpolation: img.Interpolation.cubic);
-        final c = _Candidate(img.encodePng(cur, level: 9), cur, null);
+        final c = _Candidate(encodeImage(cur, format, spec.quality), cur, null);
         if (c.bytes.length < best.bytes.length) best = c;
         if (c.bytes.length <= target) {
           notes.add(

@@ -231,7 +231,7 @@ Future<String?> askPassword(BuildContext context, String fileName, {bool wrong =
           children: [
             Text(
               owner
-                  ? '“$fileName” restricts changes. Enter the owner password to continue.'
+                  ? '“$fileName” has owner restrictions. Enter the owner password to continue.'
                   : '“$fileName” needs a password to open.',
             ),
             const SizedBox(height: Gaps.l),
@@ -296,7 +296,9 @@ Future<T> withOwnerPassword<T>(State host, InputFile input, Future<T> Function()
     try {
       return await op();
     } on NativeError catch (e) {
-      if (e.code != NativeError.restricted || attempts > 3 || !host.mounted) rethrow;
+      final retryOwner =
+          attempts > 0 && (e.code == NativeError.wrongPassword || e.code == NativeError.passwordRequired);
+      if ((e.code != NativeError.restricted && !retryOwner) || attempts >= 4 || !host.mounted) rethrow;
       final pw = await askPassword(host.context, input.name, owner: true, wrong: attempts > 0);
       if (pw == null) throw NativeError(NativeError.cancelled, 'Cancelled.');
       input.password = pw;

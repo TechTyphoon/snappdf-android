@@ -49,12 +49,15 @@ object PdfPages {
         mapOf(
             "pageCount" to doc.numberOfPages,
             "encrypted" to doc.isEncrypted,
+            "canExtract" to PdfDocs.mayExtract(doc),
+            "canPrint" to PdfDocs.mayPrint(doc),
+            "canModifyUnrestricted" to PdfDocs.mayModifyUnrestricted(doc),
             "pages" to pages,
             "fileSize" to File(path).length(),
             "version" to doc.version.toDouble(),
             "hasForm" to (acro != null && acro.fields.isNotEmpty()),
             "hasXfa" to (acro?.hasXFA() == true),
-            "hasText" to hasText(doc),
+            "hasText" to (PdfDocs.mayExtract(doc) && hasText(doc)),
             "metadata" to mapOf(
                 "title" to info.title,
                 "author" to info.author,
@@ -133,6 +136,9 @@ object PdfPages {
                 ctx.checkCancelled()
                 ctx.progress(i, pages.size)
                 val page: PDPage = if (ref.blankWidth != null && ref.blankHeight != null) {
+                    if (!ref.blankWidth.isFinite() || !ref.blankHeight.isFinite() || ref.blankWidth <= 0 || ref.blankHeight <= 0) {
+                        throw OpError.badArgs("Invalid blank-page dimensions.")
+                    }
                     PDPage(PDRectangle(ref.blankWidth, ref.blankHeight))
                 } else {
                     if (ref.source !in docs.indices) throw OpError.badArgs("Unknown source ${ref.source}.")
@@ -335,7 +341,7 @@ object PdfPages {
     private fun applyCrop(page: PDPage, margins: List<Double>) {
         if (margins.size != 4) throw OpError.badArgs("Crop needs 4 margins.")
         val (l, t, r, b) = margins
-        if (margins.any { it < 0 || it >= 0.9 } || l + r >= 0.95 || t + b >= 0.95) {
+        if (margins.any { !it.isFinite() || it < 0 || it >= 0.9 } || l + r >= 0.95 || t + b >= 0.95) {
             throw OpError.badArgs("Crop margins are too large.")
         }
         val g = PdfDocs.geometry(page)

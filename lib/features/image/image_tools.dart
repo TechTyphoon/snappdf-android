@@ -34,8 +34,10 @@ class SizeLimitField extends StatelessWidget {
 
   static int? bytes(String text, bool inMb) {
     final v = double.tryParse(text.replaceAll(',', '.'));
-    if (v == null || v <= 0) return null;
-    return (v * (inMb ? 1024 * 1024 : 1024)).round();
+    if (v == null || !v.isFinite || v <= 0) return null;
+    final bytes = v * (inMb ? 1024 * 1024 : 1024);
+    if (!bytes.isFinite || bytes < 1 || bytes > 0x7fffffffffffffff) return null;
+    return bytes.round();
   }
 
   @override
@@ -172,7 +174,10 @@ class _ImageBatchScreenState extends ConsumerState<ImageBatchScreen> {
         if (_useTarget && _targetBytes == null) return 'Enter a maximum size';
       case ImageToolKind.resize:
         if (_resizeBy == _ResizeBy.pixels) {
-          final w = int.tryParse(_w.text), h = int.tryParse(_h.text);
+          final w = int.tryParse(_w.text.trim()), h = int.tryParse(_h.text.trim());
+          if (_w.text.trim().isNotEmpty && w == null || _h.text.trim().isNotEmpty && h == null) {
+            return 'Enter whole-number dimensions';
+          }
           if (w == null && h == null) return 'Enter a width or height';
           if ((w != null && w <= 0) || (h != null && h <= 0)) return 'Sizes must be positive';
           if (_mode != ResizeMode.fit && (w == null || h == null)) return 'Enter both width and height';
@@ -279,7 +284,7 @@ class _ImageBatchScreenState extends ConsumerState<ImageBatchScreen> {
           }
           // Re-decode to verify the file is valid and matches what we report.
           final probe = probeImage(r.bytes);
-          if (probe.width != r.width || probe.height != r.height) {
+          if (probe.width != r.width || probe.height != r.height || probe.format != r.format) {
             checks.add(Check('$label output verification failed', false));
           }
         }

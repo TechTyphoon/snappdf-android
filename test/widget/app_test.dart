@@ -174,6 +174,15 @@ void main() {
     }
   });
 
+  testWidgets('adjacent primary actions have equal heights and aligned edges', (tester) async {
+    await pumpApp(tester, h, size: const Size(393, 851));
+    final scan = find.widgetWithText(FilledButton, 'Scan document');
+    final open = find.widgetWithText(OutlinedButton, 'Open a PDF');
+    expect(tester.getTopLeft(scan).dy, tester.getTopLeft(open).dy);
+    expect(tester.getSize(scan).height, tester.getSize(open).height);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('quick action opens a tool; back returns home', (tester) async {
     await pumpApp(tester, h);
     await tester.tap(find.text('Merge PDFs').first);
@@ -202,6 +211,62 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Password to open'), findsOneWidget);
   });
+
+  testWidgets('search retains its query when returning from a tool', (tester) async {
+    await pumpApp(tester, h);
+    await tester.tap(find.text('Search tools and files'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'password');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Protect PDF'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('password'), findsOneWidget);
+    expect(find.text('Protect PDF'), findsOneWidget);
+    expect(find.text('Remove password'), findsOneWidget);
+    expect(find.text('Merge PDFs'), findsNothing);
+  });
+
+  testWidgets('file-route links without a selected document show a recovery action', (tester) async {
+    await pumpApp(tester, h);
+    final router = GoRouterHelper.of(tester);
+    for (final route in ['/viewer', '/image-viewer', '/text-viewer', '/continue', '/result']) {
+      router.go(route);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: route);
+      expect(find.text('Choose a file first'), findsOneWidget);
+      await tester.tap(find.text('Go to Files'));
+      await tester.pumpAndSettle();
+      expect(find.text('No files yet'), findsOneWidget);
+    }
+  });
+
+  for (final size in [const Size(320, 640), const Size(640, 320), const Size(1024, 768)]) {
+    testWidgets('home, settings and tool catalog wrap at 200% text scale ($size)', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpApp(tester, h, size: size);
+      expect(find.text('Scan document'), findsOneWidget);
+      expect(find.text('Open a PDF'), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'home');
+      final router = GoRouterHelper.of(tester);
+      router.go('/settings');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'settings');
+      expect(find.text('Appearance'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('Open-source licences'), 250, maxScrolls: 80);
+      expect(tester.takeException(), isNull, reason: 'settings scrolled to end');
+      router.go('/tools');
+      await tester.pumpAndSettle();
+      expect(find.text('Organize PDF'), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'tools');
+      final scroll = find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(find.text('Smart File Fix'), 250, scrollable: scroll, maxScrolls: 80);
+      expect(tester.takeException(), isNull, reason: 'tools scrolled to end');
+      expect(find.text('Smart File Fix'), findsOneWidget);
+    });
+  }
 
   testWidgets('choosing a source and cancelling the picker keeps the tool usable', (tester) async {
     await pumpApp(tester, h);

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -142,12 +143,170 @@ void main() {
     expect(File(p.join(root.path, 'data', 'library.json.corrupt')).existsSync(), isTrue);
   });
 
+  test('concurrent imports serialize names, bytes and index persistence', () async {
+    final sources = [for (var i = 0; i < 16; i++) await temp('concurrent-$i.pdf', 'document-$i')];
+    final results = await Future.wait([for (final source in sources) store.add(source, name: 'Scan.pdf', move: false)]);
+    expect(results.map((r) => r.entry.name.toLowerCase()).toSet(), hasLength(16));
+    final recovered = make();
+    await recovered.load();
+    expect(recovered.active, hasLength(16));
+    for (var i = 0; i < results.length; i++) {
+      final entry = recovered.byId(results[i].entry.id)!;
+      expect(await recovered.fileOf(entry).readAsString(), 'document-$i');
+      expect(await sources[i].exists(), isTrue);
+    }
+  });
+
+  test('failed mutation does not poison the queue and concurrent history is retained', () async {
+    final e = (await store.add(await temp('queue.pdf', 'queue'), name: 'Queue.pdf')).entry;
+    await expectLater(store.rename(e.id, '   '), throwsA(isA<LibraryException>()));
+    await Future.wait([
+      store.setFavorite(e.id, true),
+      store.rename(e.id, 'Renamed'),
+      store.recordHistory(e.id, 'Exported'),
+      store.markOpened(e.id),
+    ]);
+    final recovered = make();
+    await recovered.load();
+    final entry = recovered.byId(e.id)!;
+    expect(entry.favorite, isTrue);
+    expect(entry.name, 'Renamed.pdf');
+    expect(entry.openedAt, now);
+    expect(entry.history.map((h) => h.action), ['Created', 'Renamed', 'Exported']);
+  });
+
+  test('rename, move and restore collisions never lose documents', () async {
+    final a = (await store.add(await temp('collision-a.pdf', 'a'), name: 'Invoice.pdf')).entry;
+    final b = (await store.add(await temp('collision-b.pdf', 'b'), name: 'B.pdf')).entry;
+    final c = (await store.add(await temp('collision-c.pdf', 'c'), name: 'Invoice.pdf', folder: 'Work')).entry;
+    expect((await store.rename(b.id, 'invoice')).name, 'invoice (2).pdf');
+    await store.moveToFolder([c.id], '');
+    expect(store.byId(c.id)!.name, 'Invoice (3).pdf');
+    await store.trashItems([a.id]);
+    final d = (await store.add(await temp('collision-d.pdf', 'd'), name: 'Invoice.pdf')).entry;
+    await store.restore([a.id]);
+    expect(store.byId(a.id)!.name, 'Invoice (4).pdf');
+    final recovered = make();
+    await recovered.load();
+    for (final (entry, contents) in [(a, 'a'), (b, 'b'), (c, 'c'), (d, 'd')]) {
+      expect(await recovered.fileOf(recovered.byId(entry.id)!).readAsString(), contents);
+    }
+  });
+
+  test('default add never moves a managed library source away from its original', () async {
+    final original = (await store.add(await temp('original.pdf', 'original'), name: 'Original.pdf')).entry;
+    final result = await store.add(store.fileOf(original), name: 'Another.pdf');
+    expect(await store.fileOf(original).readAsString(), 'original');
+    expect(await store.fileOf(result.entry).readAsString(), 'original');
+    expect(store.fileOf(original).path, isNot(store.fileOf(result.entry).path));
+  });
+
+  test('restart after interrupted trash and restore preserves ID, metadata and document bytes', () async {
+    final e = (await store.add(await temp('interrupted.pdf', 'contents'), name: 'Report.pdf', folder: 'Work')).entry;
+    await store.setFavorite(e.id, true);
+    // Simulate process death after moving the file, before committing metadata.
+    await store.fileOf(e).rename(p.join(store.trashDir.path, e.storedName));
+    final afterTrash = make();
+    await afterTrash.load();
+    final trashed = afterTrash.trash.single;
+    expect(trashed.id, e.id);
+    expect(trashed.name, 'Report.pdf');
+    expect(trashed.folder, 'Work');
+    expect(trashed.favorite, isTrue);
+    expect(await afterTrash.fileOf(trashed).readAsString(), 'contents');
+    await afterTrash.fileOf(trashed).rename(p.join(afterTrash.libraryDir.path, e.storedName));
+    final afterRestore = make();
+    await afterRestore.load();
+    expect(afterRestore.active.single.id, e.id);
+    expect(afterRestore.active.single.inTrash, isFalse);
+    expect(afterRestore.active.single.favorite, isTrue);
+    expect(await afterRestore.fileOf(afterRestore.active.single).readAsString(), 'contents');
+  });
+
+  test('wrong-shape JSON, corrupt entries, same-stem files and orphan trash are recovered', () async {
+    final active = (await store.add(await temp('valid.pdf', 'active'), name: 'Valid.pdf')).entry;
+    final orphan = File(p.join(store.trashDir.path, active.storedName));
+    await orphan.writeAsString('different trash contents');
+    final secondOrphan = File(p.join(store.libraryDir.path, '${p.basenameWithoutExtension(active.storedName)}.txt'));
+    await secondOrphan.writeAsString('other extension');
+    await store.indexFile.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'entries': [
+          active.toJson(),
+          {'id': 42},
+          null,
+        ],
+      }),
+    );
+    final repaired = make();
+    await repaired.load();
+    expect(repaired.active, hasLength(2));
+    expect(repaired.trash, hasLength(1));
+    expect(repaired.all.map((e) => e.id).toSet(), hasLength(3));
+    expect(repaired.byId(active.id)!.name, 'Valid.pdf');
+    expect(await repaired.fileOf(repaired.trash.single).readAsString(), 'different trash contents');
+    expect(await File('${store.indexFile.path}.corrupt').exists(), isTrue);
+    await repaired.indexFile.writeAsString('[]');
+    final another = make();
+    await another.load();
+    expect(another.all, hasLength(3));
+    expect(await File('${store.indexFile.path}.corrupt').exists(), isTrue);
+  });
+
+  test('destination collision preserves both stored files instead of overwriting', () async {
+    final a = (await store.add(await temp('physical.pdf', 'active'), name: 'Physical.pdf')).entry;
+    final collision = File(p.join(store.trashDir.path, a.storedName));
+    await collision.writeAsString('different bytes');
+    await expectLater(store.trashItems([a.id]), throwsA(isA<LibraryException>()));
+    expect(await collision.readAsString(), 'different bytes');
+    expect(await store.fileOf(a).readAsString(), 'active');
+  });
+
+  test('trash-only deletion refuses a restored item, deleting no active document', () async {
+    final a = (await store.add(await temp('restore.pdf', 'restored'), name: 'Restore.pdf')).entry;
+    await store.trashItems([a.id]);
+    await store.restore([a.id]);
+    await expectLater(store.purge([a.id], trashOnly: true), throwsA(isA<LibraryException>()));
+    expect(store.active.single.id, a.id);
+    expect(await store.fileOf(store.active.single).readAsString(), 'restored');
+  });
+
+  test('bulk move with a stale ID leaves all selected metadata unchanged', () async {
+    final a = (await store.add(await temp('move-a.pdf', 'a'), name: 'A.pdf')).entry;
+    await expectLater(store.moveToFolder([a.id, 'missing'], 'Work'), throwsA(isA<LibraryException>()));
+    expect(store.byId(a.id)!.folder, '');
+    expect(store.byId(a.id)!.history.map((h) => h.action), ['Created']);
+    final recovered = make();
+    await recovered.load();
+    expect(recovered.byId(a.id)!.folder, '');
+    expect(await recovered.fileOf(recovered.byId(a.id)!).readAsString(), 'a');
+  });
+
+  test('failed index write rolls back the entire bulk move and leaves queue usable', () async {
+    final a = (await store.add(await temp('move-a.pdf', 'a'), name: 'A.pdf')).entry;
+    final b = (await store.add(await temp('move-b.pdf', 'b'), name: 'B.pdf')).entry;
+    // Deterministically block the temporary index write without touching either document.
+    final blocked = Directory('${store.indexFile.path}.tmp');
+    await blocked.create();
+    await expectLater(store.moveToFolder([a.id, b.id], 'Work'), throwsA(isA<LibraryException>()));
+    expect(store.active.map((e) => e.folder), everyElement(''));
+    expect(store.active.map((e) => e.history.length), everyElement(1));
+    await blocked.delete();
+    final recovered = make();
+    await recovered.load();
+    expect(recovered.active.map((e) => e.folder), everyElement(''));
+    await store.moveToFolder([a.id, b.id], 'Work');
+    expect(store.active.map((e) => e.folder), everyElement('Work'));
+  });
+
   test('name helpers', () {
     expect(derivedName('report.pdf', 'compressed'), 'report_compressed.pdf');
     expect(derivedName('photo.jpeg', 'small', extension: 'webp'), 'photo_small.webp');
     expect(uniqueName('a.pdf', ['A.PDF']), 'a (2).pdf');
     expect(uniqueName('a (2).pdf', ['a (2).pdf']), 'a (3).pdf');
     expect(sanitizeFileName('  ..x:y?.pdf'), 'x_y_.pdf');
+    expect(sanitizeFileName('file.${List.filled(150, 'x').join()}').length, 120);
     expect(formatBytes(1536), '1.5 KB');
     expect(formatBytes(5 * 1024 * 1024), '5.00 MB');
   });

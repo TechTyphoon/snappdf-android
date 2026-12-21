@@ -57,7 +57,11 @@ List<String> validateFixRequest(FixRequest r) {
   if (r.exactSize && (r.width == null || r.height == null)) {
     errors.add('Enter both width and height for an exact size.');
   }
-  if ((r.width ?? 0) * (r.height ?? 0) > 50 * 1000 * 1000) errors.add('The requested dimensions are too large.');
+  if ((r.width ?? 0) > 50000000 ||
+      (r.height ?? 0) > 50000000 ||
+      (r.width ?? 1) > 50000000 ~/ ((r.height ?? 1) > 0 ? (r.height ?? 1) : 1)) {
+    errors.add('The requested dimensions are too large.');
+  }
   final dims = r.width != null || r.height != null;
   if (dims && r.outputIsPdf) {
     errors.add('Pixel dimensions apply to images. Choose JPG, PNG or WebP, or remove the dimensions.');

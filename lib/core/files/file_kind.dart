@@ -73,7 +73,9 @@ String sanitizeFileName(String name, {String fallback = 'file'}) {
   if (cleaned.isEmpty) return fallback;
   if (cleaned.length <= 120) return cleaned;
   final ext = p.extension(cleaned);
-  return cleaned.substring(0, 120 - ext.length) + ext;
+  // A malformed name may consist mostly of one huge extension. Retain a
+  // reasonable suffix when possible and never request a negative substring.
+  return ext.length >= 120 ? cleaned.substring(0, 120) : cleaned.substring(0, 120 - ext.length) + ext;
 }
 
 /// "report.pdf" + "compressed" -> "report_compressed.pdf".
@@ -94,7 +96,7 @@ String uniqueName(String name, Iterable<String> taken) {
   var n = 2;
   if (m != null) {
     base = m.group(1)!;
-    n = int.parse(m.group(2)!) + 1;
+    n = (int.tryParse(m.group(2)!) ?? 1) + 1;
   }
   while (true) {
     final candidate = '$base ($n)$ext';

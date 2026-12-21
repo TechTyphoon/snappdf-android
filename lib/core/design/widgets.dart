@@ -57,7 +57,7 @@ class ToneIcon extends StatelessWidget {
   }
 }
 
-/// Compact tool entry used in grids.
+/// Compact tool entry with naturally wrapping text and an accessible row target.
 class ToolTile extends StatelessWidget {
   const ToolTile({
     super.key,
@@ -77,23 +77,32 @@ class ToolTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    return Card(
+    return Material(
+      color: Colors.transparent,
       child: InkWell(
+        borderRadius: BorderRadius.circular(Radii.s),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(Gaps.l),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ToneIcon(icon, tone: tone, size: 40),
-              const SizedBox(height: Gaps.m),
-              Text(title, style: t.titleSmall, maxLines: 1, overflow: TextOverflow.ellipsis),
-              if (subtitle != null) ...[
-                const SizedBox(height: 2),
-                Text(subtitle!, style: t.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 56),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Gaps.s, vertical: Gaps.s),
+            child: Row(
+              children: [
+                ToneIcon(icon, tone: tone, size: 36),
+                const SizedBox(width: Gaps.s),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(title, style: t.titleSmall),
+                      if (subtitle != null) ...[const SizedBox(height: 2), Text(subtitle!, style: t.bodySmall)],
+                    ],
+                  ),
+                ),
+                if (subtitle != null) const Icon(Icons.chevron_right_rounded, size: 20),
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -114,7 +123,7 @@ class EmptyState extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final s = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(Gaps.xxl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -177,7 +186,7 @@ class MessageBanner extends StatelessWidget {
       ),
     };
     return Semantics(
-      liveRegion: kind == BannerKind.error,
+      liveRegion: kind == BannerKind.error || kind == BannerKind.warning,
       child: Container(
         padding: const EdgeInsets.all(Gaps.l),
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.m)),
@@ -358,15 +367,31 @@ class InfoRow extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 120,
-            child: Text(label, style: t.bodyMedium!.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-          ),
-          Expanded(child: SelectableText(value, style: t.bodyMedium)),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final caption = Text(
+            label,
+            style: t.bodyMedium!.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          );
+          final content = SelectableText(value, style: t.bodyMedium);
+          if (constraints.maxWidth < 320 || MediaQuery.textScalerOf(context).scale(14) >= 21) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                caption,
+                const SizedBox(height: Gaps.xs),
+                content,
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 120, child: caption),
+              Expanded(child: content),
+            ],
+          );
+        },
       ),
     );
   }

@@ -101,6 +101,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   int _markColor = _markPalette.first;
   bool _flatten = false;
   bool _saving = false;
+  bool _opening = false;
   String? _error;
 
   NativeApi get _api => ref.read(nativeApiProvider);
@@ -109,7 +110,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void initState() {
     super.initState();
     final pdf = widget.initial.where((f) => f.kind == FileKind.pdf).firstOrNull;
-    if (pdf != null) WidgetsBinding.instance.addPostFrameCallback((_) => _open(pdf));
+    if (pdf != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_open(pdf));
+      });
+    }
   }
 
   @override
@@ -120,9 +125,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Future<void> _open(InputFile f) async {
+    if (_opening || _doc != null || !mounted) return;
+    setState(() {
+      _opening = true;
+      _error = null;
+    });
     try {
       final info = await probePdf(context, _api, f);
       if (info == null || !mounted) return;
+      if (info.pageCount < 1 ||
+          info.pages.length != info.pageCount ||
+          info.pages.any((p) => !p.width.isFinite || !p.height.isFinite || p.width <= 0 || p.height <= 0)) {
+        throw NativeError(NativeError.invalidFile, 'This PDF has no usable pages.');
+      }
       final doc = await PdfDocument.openFile(f.path, passwordProvider: createSimplePasswordProvider(f.password));
       if (!mounted) {
         await doc.dispose();
@@ -133,11 +148,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _info = info;
         _doc = doc;
       });
-      if (widget.mode == EditorMode.sign) await _placeSignature();
+      if (mounted && widget.mode == EditorMode.sign) await _placeSignature();
     } on NativeError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (e) {
       if (mounted) setState(() => _error = 'This PDF could not be opened: $e');
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
   }
 
@@ -170,6 +187,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void _select(EditItem? item) => setState(() => _selectedId = item?.id);
 
   Future<void> _onToolTap(Tool tool) async {
+    if (_saving) return;
     switch (tool) {
       case Tool.signature:
         await _placeSignature();
@@ -190,15 +208,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Offset _centerOf(Size s) => Offset((_pageSize.width - s.width) / 2, (_pageSize.height - s.height) / 2);
 
   Future<void> _placeSignature() async {
-    final path = await pickSignature(context, ref);
-    if (path == null || !mounted) return;
-    final img = await decodeImageFromList(await File(path).readAsBytes());
-    final w = _pageSize.width * 0.3;
-    final h = w * img.height / img.width;
-    img.dispose();
-    final rect = _centerOf(Size(w, h)) & Size(w, h);
-    _addItem(ImageItem(_model.newId(), _page, rect: rect, path: path, isSignature: true));
-    if (mounted) showMessage(context, 'Drag to position. Use the corner handle to resize.');
+    try {
+      final path = await pickSignature(context, ref);
+      if (path == null || !mounted) return;
+      final img = await decodeImageFromList(await File(path).readAsBytes());
+      final aspect = img.width / img.height;
+      img.dispose();
+      if (!mounted) return;
+      final w = math.min(_pageSize.width * 0.3, _pageSize.height * 0.8 * aspect);
+      final h = w / aspect;
+      final rect = _centerOf(Size(w, h)) & Size(w, h);
+      _addItem(ImageItem(_model.newId(), _page, rect: rect, path: path, isSignature: true));
+      if (mounted) showMessage(context, 'Drag to position. Use the corner handle to resize.');
+    } catch (e) {
+      if (mounted) showMessage(context, 'Could not use this signature: $e');
+    }
   }
 
   Future<void> _placeImage() async {
@@ -206,8 +230,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (picked.isEmpty || !mounted) return;
     try {
       final prepared = await prepareImageForPdf(picked.first.path, ref.read(workspaceProvider));
-      final w = _pageSize.width * 0.45;
-      final h = w * prepared.height / prepared.width;
+      if (!mounted) return;
+      final aspect = prepared.width / prepared.height;
+      final w = math.min(_pageSize.width * 0.45, _pageSize.height * 0.8 * aspect);
+      final h = w / aspect;
       _addItem(ImageItem(_model.newId(), _page, rect: _centerOf(Size(w, h)) & Size(w, h), path: prepared.path));
     } catch (e) {
       if (mounted) showMessage(context, 'That image could not be used: $e');
@@ -246,18 +272,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ],
       ),
     );
-    if (text == null || text.isEmpty) return;
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 350), custom.dispose));
+    if (text == null || text.isEmpty || !mounted) return;
     final color = switch (text) {
       'APPROVED' || 'PAID' || 'VERIFIED' || 'RECEIVED' => 0xFF2E7D32,
       'REJECTED' || 'CONFIDENTIAL' => 0xFFC62828,
       _ => 0xFF1565C0,
     };
-    final w = math.max(110.0, text.length * 13.0 + 36);
-    const h = 44.0;
+    final w = math.min(_pageSize.width, math.max(110.0, text.length * 13.0 + 36));
+    final h = math.min(44.0, _pageSize.height);
     _addItem(StampItem(_model.newId(), _page, rect: _centerOf(Size(w, h)) & Size(w, h), text: text, color: color));
   }
 
   void _addItem(EditItem item) {
+    if (!mounted || _saving) return;
     setState(() {
       _model.add(item);
       _selectedId = item.id;
@@ -281,9 +309,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  Future<String?> _askText({String initial = '', String title = 'Add text'}) {
+  Future<String?> _askText({String initial = '', String title = 'Add text'}) async {
     final c = TextEditingController(text: initial);
-    return showDialog<String>(
+    final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
@@ -300,6 +328,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ],
       ),
     );
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 350), c.dispose));
+    return result;
   }
 
   // ---------------- Gestures (positions in points) ----------------
@@ -310,10 +340,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _select(_model.hitTest(_page, p));
       case Tool.text:
         final text = await _askText();
-        if (text != null && text.trim().isNotEmpty) _addText(text, p);
+        if (mounted && text != null && text.trim().isNotEmpty) _addText(text, p);
       case Tool.note:
         final text = await _askText(title: 'Add comment');
-        if (text != null && text.trim().isNotEmpty) {
+        if (mounted && text != null && text.trim().isNotEmpty) {
           _addItem(
             NoteItem(
               _model.newId(),
@@ -373,13 +403,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _dragLast = p;
     switch (_drag) {
       case _Drag.move:
-        _live = _live!.translated(delta);
+        final moved = _live!.translated(delta);
+        _live = moved is RedactItem ? moved.copyWith(rect: fitRectOnPage(moved.rect, _pageSize)) : moved;
       case _Drag.resize:
         final it = _live!;
         _live = switch (it) {
           ImageItem() => it.copyWith(rect: resizeFromCorner(it.rect, delta, aspect: it.aspect)),
           StampItem() => it.copyWith(rect: resizeFromCorner(it.rect, delta)),
-          RedactItem() => it.copyWith(rect: resizeFromCorner(it.rect, delta)),
+          RedactItem() => it.copyWith(rect: fitRectOnPage(resizeFromCorner(it.rect, delta), _pageSize)),
           MarkupItem() => MarkupItem(
             it.id,
             it.page,
@@ -405,6 +436,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   void _onPanEnd() {
+    if (_saving) {
+      _resetGesture();
+      return;
+    }
     switch (_drag) {
       case _Drag.move || _Drag.resize:
         if (_live != null) _model.replace(_live!);
@@ -438,6 +473,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       case _Drag.none:
         break;
     }
+    _resetGesture();
+  }
+
+  void _resetGesture() {
     setState(() {
       _drag = _Drag.none;
       _live = null;
@@ -450,6 +489,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   // ---------------- Saving ----------------
 
   Future<void> _save() async {
+    if (_saving) return;
     final f = _input!;
     final ws = ref.read(workspaceProvider);
     final redacting = widget.mode == EditorMode.redact;
@@ -459,8 +499,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         builder: (context) => AlertDialog(
           title: const Text('Redact permanently?'),
           content: const Text(
-            'Marked areas are blacked out and every page with a redaction is rebuilt as an image, so the hidden '
-            'content is removed from the file for good. Text on those pages will no longer be selectable. '
+            'Marked areas are blacked out in a newly rendered image of each affected page, not simply covered with an annotation. '
+            'Text on rebuilt pages will no longer be selectable. '
+            'Review the result for sensitive information elsewhere on the page or in other pages. '
             'Your original file is not changed.',
           ),
           actions: [
@@ -469,12 +510,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ],
         ),
       );
-      if (ok != true) return;
+      if (ok != true || !mounted) return;
     }
     setState(() {
       _saving = true;
       _error = null;
     });
+    String? pending;
     try {
       final suffix = switch (widget.mode) {
         EditorMode.redact => 'redacted',
@@ -483,17 +525,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       };
       final name = derivedName(f.name, suffix, extension: 'pdf');
       final out = await ws.newWorkFile(name);
+      pending = out;
       final checks = <Check>[];
       final notes = <String>[];
       if (redacting) {
         final r = await withOwnerPassword(this, f, () => _api.redact(f.path, f.password, out, _model.redactions()));
         checks.add(
-          Check(
-            'No text remains on the ${r.pagesRedacted} redacted page${r.pagesRedacted == 1 ? '' : 's'}',
-            r.verified,
-          ),
+          Check('No extractable text on ${r.pagesRedacted} rebuilt page${r.pagesRedacted == 1 ? '' : 's'}', r.verified),
         );
-        notes.add('Redacted pages are now images: their text cannot be searched or copied.');
+        notes.add('Rebuilt pages are images. Review the result for sensitive information outside the marked regions.');
       } else {
         await withOwnerPassword(
           this,
@@ -514,7 +554,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           );
         }
       }
+      if (!mounted) return;
       checks.addAll(await verifyPdf(_api, out, expectedPages: _info!.pageCount));
+      if (!mounted) return;
+      if (checks.any((c) => !c.passed)) {
+        throw NativeError(
+          NativeError.invalidFile,
+          'Output verification failed. Nothing was saved. Review your changes and try again.',
+        );
+      }
       if (f.password != null) {
         notes.add('The result is not password protected. Use “Protect PDF” to add a password again.');
       }
@@ -529,6 +577,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               EditorMode.edit => 'Edit',
             },
           );
+      pending = null;
       if (!mounted) return;
       // Through go_router: replacing a router-managed page with an imperative
       // route desynchronises the router's page list.
@@ -552,9 +601,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           saved: [saved.entry],
         ),
       );
-    } on NativeError catch (e) {
-      if (mounted && !e.isCancelled) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted && (e is! NativeError || !e.isCancelled)) setState(() => _error = '$e');
     } finally {
+      if (pending != null) {
+        try {
+          await File(pending).delete();
+        } on FileSystemException {
+          /* absent or already moved */
+        }
+      }
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -571,11 +627,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (_input == null || _doc == null) {
       return Scaffold(
         appBar: AppBar(title: Text(title)),
-        body: _error != null
-            ? Padding(
-                padding: const EdgeInsets.all(Gaps.page),
-                child: MessageBanner(kind: BannerKind.error, message: _error!),
-              )
+        body: _opening
+            ? const Center(child: CircularProgressIndicator())
             : EmptyState(
                 icon: widget.mode == EditorMode.redact ? Icons.format_color_fill_rounded : Icons.edit_document,
                 title: switch (widget.mode) {
@@ -583,13 +636,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   EditorMode.sign => 'Sign a PDF',
                   EditorMode.edit => 'Annotate and add content',
                 },
-                message: widget.mode == EditorMode.edit
-                    ? 'Add text, drawings, highlights, comments, images and stamps. Existing text in the PDF cannot be edited.'
-                    : null,
+                message:
+                    _error ??
+                    (widget.mode == EditorMode.edit
+                        ? 'Add text, drawings, highlights, comments, images and stamps. Existing text in the PDF cannot be edited.'
+                        : null),
                 action: FilledButton.icon(
                   onPressed: () async {
                     final picked = await pickInputs(context, ref, accept: Accept.pdf);
-                    if (picked.isNotEmpty) await _open(picked.first);
+                    if (picked.isNotEmpty && mounted) await _open(picked.first);
                   },
                   icon: const Icon(Icons.add_rounded),
                   label: const Text('Choose PDF'),
@@ -601,9 +656,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ? _model.items.whereType<RedactItem>().isNotEmpty
         : !_model.isEmpty;
     return PopScope(
-      canPop: !hasChanges || _saving,
+      canPop: !_saving && !hasChanges,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
+        if (didPop || _saving) return;
         final discard = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
@@ -624,7 +679,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             IconButton(
               tooltip: 'Undo',
               icon: const Icon(Icons.undo_rounded),
-              onPressed: _model.canUndo
+              onPressed: !_saving && _model.canUndo
                   ? () => setState(() {
                       _model.undo();
                       _selectedId = null;
@@ -634,7 +689,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             IconButton(
               tooltip: 'Redo',
               icon: const Icon(Icons.redo_rounded),
-              onPressed: _model.canRedo
+              onPressed: !_saving && _model.canRedo
                   ? () => setState(() {
                       _model.redo();
                       _selectedId = null;
@@ -653,28 +708,31 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           ],
         ),
-        body: Column(
-          children: [
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(Gaps.page, 0, Gaps.page, Gaps.s),
-                child: MessageBanner(kind: BannerKind.error, message: _error!),
-              ),
-            if (widget.mode == EditorMode.redact && _model.isEmpty)
-              const Padding(
-                padding: EdgeInsets.fromLTRB(Gaps.page, 0, Gaps.page, Gaps.s),
-                child: MessageBanner(
-                  message: 'Drag over the areas you want to remove. Use Move & zoom to look closer.',
+        body: AbsorbPointer(
+          absorbing: _saving,
+          child: Column(
+            children: [
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(Gaps.page, 0, Gaps.page, Gaps.s),
+                  child: MessageBanner(kind: BannerKind.error, message: _error!),
                 ),
-              ),
-            Expanded(child: _canvas()),
-            if (_selected != null && _tool == Tool.select) _selectionPanel(_selected!),
-            if (_selected == null &&
-                (_tool == Tool.ink || _tool == Tool.highlight || _tool == Tool.underline || _tool == Tool.strikeout))
-              _toolOptions(),
-            _toolbar(),
-            _pageBar(),
-          ],
+              if (widget.mode == EditorMode.redact && _model.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(Gaps.page, 0, Gaps.page, Gaps.s),
+                  child: MessageBanner(
+                    message: 'Drag over the areas you want to remove. Use Move & zoom to look closer.',
+                  ),
+                ),
+              Expanded(child: _canvas()),
+              if (_selected != null && _tool == Tool.select) _selectionPanel(_selected!),
+              if (_selected == null &&
+                  (_tool == Tool.ink || _tool == Tool.highlight || _tool == Tool.underline || _tool == Tool.strikeout))
+                _toolOptions(),
+              _toolbar(),
+              _pageBar(),
+            ],
+          ),
         ),
       ),
     );
@@ -687,6 +745,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       child: LayoutBuilder(
         builder: (context, c) {
           final ps = _pageSize;
+          if (c.maxWidth <= 24 || c.maxHeight <= 24) return const SizedBox.shrink();
           final k = math.min((c.maxWidth - 24) / ps.width, (c.maxHeight - 24) / ps.height);
           final cw = ps.width * k;
           final ch = ps.height * k;
@@ -760,7 +819,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           onPanStart: (d) => _onPanStart(toPt(d.localPosition), k),
                           onPanUpdate: (d) => _onPanUpdate(toPt(d.localPosition)),
                           onPanEnd: (_) => _onPanEnd(),
-                          onPanCancel: _onPanEnd,
+                          onPanCancel: _resetGesture,
                         ),
                       ),
                   ],
@@ -782,6 +841,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             top: item.origin.dy * k,
             child: Text(
               item.text,
+              textScaler: TextScaler.noScaling,
               softWrap: false,
               style: TextStyle(
                 fontFamily: 'NotoSans',
@@ -822,6 +882,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               child: FittedBox(
                 child: Text(
                   item.text.toUpperCase(),
+                  textScaler: TextScaler.noScaling,
                   style: TextStyle(
                     fontFamily: 'NotoSans',
                     fontWeight: FontWeight.w700,
@@ -874,7 +935,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     initial: item is TextItem ? item.text : (item as NoteItem).text,
                     title: 'Edit',
                   );
-                  if (text == null || text.trim().isEmpty) return;
+                  if (text == null || text.trim().isEmpty || !mounted) return;
                   setState(() {
                     if (item is TextItem) {
                       final (size, baseline) = measureText(text, item.fontSize, item.bold);
@@ -931,7 +992,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       color: Theme.of(context).colorScheme.surfaceContainerLow,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: Gaps.l, vertical: Gaps.xs),
-        child: Row(
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             for (final c in palette)
               Padding(
@@ -944,8 +1006,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     customBorder: const CircleBorder(),
                     onTap: () => setState(() => _tool == Tool.ink ? _inkColor = c : _markColor = c),
                     child: Container(
-                      width: 32,
-                      height: 32,
+                      width: 48,
+                      height: 48,
                       decoration: BoxDecoration(
                         color: Color(c),
                         shape: BoxShape.circle,
@@ -959,7 +1021,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 ),
               ),
             if (_tool == Tool.ink)
-              Expanded(
+              SizedBox(
+                width: 160,
                 child: Slider(
                   value: _inkWidth,
                   min: 0.5,
@@ -979,7 +1042,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final s = Theme.of(context).colorScheme;
     return Container(
       color: s.surfaceContainerLowest,
-      height: 76,
+      height: math.max(76.0, 56 + MediaQuery.textScalerOf(context).scale(12) * 2),
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: Gaps.s, vertical: Gaps.s),
@@ -1071,7 +1134,7 @@ class _ToolButton extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(Radii.m),
         child: Container(
-          width: 72,
+          width: math.max(84.0, MediaQuery.textScalerOf(context).scale(12) * 7),
           decoration: BoxDecoration(
             color: selected ? s.secondaryContainer : Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.m),
@@ -1084,7 +1147,8 @@ class _ToolButton extends StatelessWidget {
               ExcludeSemantics(
                 child: Text(
                   tool.label,
-                  maxLines: 1,
+                  maxLines: 2,
+                  textAlign: TextAlign.center,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall!
                       .copyWith(color: selected ? s.onSecondaryContainer : s.onSurfaceVariant),
@@ -1149,7 +1213,7 @@ class _OverlayPainter extends CustomPainter {
                   ..blendMode = BlendMode.multiply,
               );
             case MarkupKind.underline:
-              final th = (r.height * 0.08).clamp(1.0, 3.0 * k);
+              final th = (r.height * 0.08).clamp(math.min(1.0, 3.0 * k), 3.0 * k).toDouble();
               canvas.drawLine(
                 Offset(r.left, r.bottom - th),
                 Offset(r.right, r.bottom - th),
@@ -1158,7 +1222,7 @@ class _OverlayPainter extends CustomPainter {
                   ..strokeWidth = th,
               );
             case MarkupKind.strikeout:
-              final th = (r.height * 0.08).clamp(1.0, 3.0 * k);
+              final th = (r.height * 0.08).clamp(math.min(1.0, 3.0 * k), 3.0 * k).toDouble();
               canvas.drawLine(
                 Offset(r.left, r.center.dy),
                 Offset(r.right, r.center.dy),

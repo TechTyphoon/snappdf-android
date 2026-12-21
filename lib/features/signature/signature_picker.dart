@@ -161,6 +161,7 @@ Future<String?> pickSignature(BuildContext context, WidgetRef ref) async {
       ],
     ),
   );
+  if (!context.mounted || save == null) return null;
   String id;
   if (save == true) {
     id = await lib.save(png);

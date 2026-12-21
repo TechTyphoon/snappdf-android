@@ -13,7 +13,7 @@ The project-authored source is MIT-licensed; these dependencies and bundled reso
 | pdfbox-android 2.0.27.0 (Tom Roush) | PDF manipulation | Apache-2.0 | BouncyCastle dependency excluded (not used) |
 | AndroidX (core, exifinterface, documentfile, print) | Android integration | Apache-2.0 | |
 | kotlinx-coroutines | Async native work | Apache-2.0 | |
-| Google ML Kit text recognition (Latin, Devanagari), selfie segmentation | On-device OCR, background detection | ML Kit Terms of Service (free, proprietary) | Models bundled; ML Kit telemetry cannot reach the network because the app has no INTERNET permission |
+| Google ML Kit text recognition (Latin, Devanagari), selfie segmentation | On-device OCR, background detection | ML Kit Terms of Service (free, proprietary) | Models bundled; image/text processing is on-device. Google ML Kit may transmit usage and diagnostic metrics; see [Terms and privacy](https://developers.google.com/ml-kit/terms) and [Android data disclosure](https://developers.google.com/ml-kit/android-data-disclosure). |
 | Google Play services ML Kit document scanner | Document scanning UI | Google APIs Terms of Service (free, proprietary) | Delivered by Play services |
 | Inter font | UI typography | SIL Open Font License 1.1 | `assets/fonts/Inter-LICENSE.txt` |
 | Noto Sans, Noto Sans Devanagari, Noto Sans Telugu | Fonts embedded into PDFs | SIL Open Font License 1.1 | `android/app/src/main/assets/fonts/OFL.txt` |

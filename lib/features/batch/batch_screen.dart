@@ -112,14 +112,23 @@ class _BatchScreenState extends ConsumerState<BatchScreen> {
         ],
       ),
     );
-    if (name == null || name.isEmpty) return;
+    c.dispose();
+    if (!mounted || name == null || name.isEmpty) return;
     setState(() => _saved = [..._saved.where((p) => p.name != name), _current(name)]);
     await _savePresets();
   }
 
   String? _canRun() {
     if (_inputs.isEmpty) return 'Add images';
-    if (_doResize && int.tryParse(_w.text) == null && int.tryParse(_h.text) == null) return 'Enter a width or height';
+    if (_doResize) {
+      final w = int.tryParse(_w.text.trim());
+      final h = int.tryParse(_h.text.trim());
+      if (_w.text.trim().isNotEmpty && (w == null || w <= 0) || _h.text.trim().isNotEmpty && (h == null || h <= 0)) {
+        return 'Enter positive whole-number dimensions';
+      }
+      if (w == null && h == null) return 'Enter a width or height';
+      if (_mode != ResizeMode.fit && (w == null || h == null)) return 'Enter both width and height';
+    }
     if (_doCompress && SizeLimitField.bytes(_size.text, _sizeMb) == null) return 'Enter the maximum size';
     return null;
   }
@@ -146,28 +155,32 @@ class _BatchScreenState extends ConsumerState<BatchScreen> {
       job.report(i, _inputs.length, '${i + 1} of ${_inputs.length}: ${f.name}');
       try {
         final r = await processImage(await File(f.path).readAsBytes(), spec);
+        job.throwIfCancelled();
         final name = applyRenamePattern(preset.renamePattern, f.name, i, r.format.extension, now, taken);
         final out = await ws.newWorkFile(name);
         await File(out).writeAsBytes(r.bytes, flush: true);
         outputs.add(OutputFile(out, name));
         if (!r.targetMet) {
           checks.add(Check('$name: ${formatBytes(r.bytes.length)} exceeds the limit', false));
+          failed.add(f);
         }
         notes.addAll(r.notes.map((n) => '$name: $n'));
       } catch (e) {
+        if (job.isCancelled || e is NativeError && e.code == NativeError.cancelled) rethrow;
         failed.add(f);
         checks.add(Check('${f.name}: $e', false));
       }
     }
-    checks.insert(0, Check('${outputs.length} of ${_inputs.length} images processed', failed.isEmpty));
+    checks.insert(0, Check('${outputs.length} of ${_inputs.length} images produced', outputs.length == _inputs.length));
     if (folder != null && outputs.isNotEmpty) {
       job.message.value = 'Saving to ${folder.name ?? 'folder'}…';
+      job.throwIfCancelled();
       final names = await api.exportToFolder(folder.uri, [for (final o in outputs) (path: o.path, name: o.name)]);
       checks.add(
         Check('Saved ${names.length} files to ${folder.name ?? 'the chosen folder'}', names.length == outputs.length),
       );
       final renamed = [
-        for (var i = 0; i < names.length; i++)
+        for (var i = 0; i < names.length && i < outputs.length; i++)
           if (names[i] != outputs[i].name) names[i],
       ];
       if (renamed.isNotEmpty) {
