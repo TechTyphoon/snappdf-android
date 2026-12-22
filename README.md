@@ -4,7 +4,20 @@ Offline, privacy-first PDF, photo and document tools for Android. Built with Flu
 
 All processing runs on the device. The release app declares **no internet permission** and **no storage permissions**: files come in and go out through the Android Storage Access Framework, Share and Print, only when the user chooses.
 
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.techtyphoon.snappdf"><img alt="Get it on Google Play" height="64" src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png"></a>
+</p>
+
+<p>
+  <img src="docs/screenshots/home.jpg" width="23%" alt="SnapPDF home screen">
+  <img src="docs/screenshots/tools.jpg" width="23%" alt="SnapPDF tools list">
+  <img src="docs/screenshots/edit.jpg" width="23%" alt="Editing and stamping a PDF">
+  <img src="docs/screenshots/search.jpg" width="23%" alt="Searching text in a PDF">
+</p>
+
 **Get SnapPDF:** [Google Play](https://play.google.com/store/apps/details?id=com.techtyphoon.snappdf) (Android, free). This repository contains the app source; the store release may lag behind the repository. See [Release readiness](#release-readiness).
+
+If SnapPDF is useful to you, a ⭐ on this repository helps other people find it.
 
 ## Features
 
