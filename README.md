@@ -19,6 +19,16 @@ All processing runs on the device. The release app declares **no internet permis
 
 If SnapPDF is useful to you, a ⭐ on this repository helps other people find it.
 
+## Why SnapPDF exists
+
+Everyday paperwork in India runs through upload portals: job applications, exam and university forms, visa and passport applications, bank KYC. Each one demands a PDF or photo under a size limit, at set dimensions, or merged into one file. The usual fix is a "free PDF website", which means uploading payslips, ID cards and bank statements to a stranger's server.
+
+SnapPDF does that work on the phone instead. The release app has no internet permission, so documents cannot leave the device through the app. Tools such as Smart File Fix, compress-to-KB, passport and ID photo presets and permanent redaction are built for these portal requirements.
+
+### Maintenance
+
+SnapPDF is maintained by [Mahendra Reddy Settypalli](https://github.com/TechTyphoon) (primary maintainer). Every change goes through CI (analysis, unit and widget tests, debug build); releases are built by the tagged release workflow and published on Google Play. Contributions, bug reports and feature requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and [MAINTAINERS.md](MAINTAINERS.md).
+
 ## Features
 
 | Area | What works |
